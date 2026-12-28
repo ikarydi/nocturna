@@ -68,7 +68,9 @@ class ReleaseUpdate(BaseModel):
     capture_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
-METADATA_FIELDS = {"title", "description", "credits", "tags", "capture_time"}
+# Key and BPM stay editable in review: generated audio does not always land where it was
+# prompted, and mixes check neighbours by these fields, so they must match the real audio.
+METADATA_FIELDS = {"title", "description", "credits", "tags", "capture_time", "musical_key", "bpm"}
 
 
 class Decision(BaseModel):
