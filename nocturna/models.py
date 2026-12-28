@@ -87,6 +87,8 @@ class Release(Base):
     # "track" (one generated piece) or "mix" (a long-play mix compiled from approved tracks).
     kind: Mapped[str] = mapped_column(String(10), default="track", server_default="track")
     mix_crossfade_s: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # per-mix reviewer overrides: {"allow_clashes": reason, "closer_crossfade_s": seconds}
+    mix_options: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow

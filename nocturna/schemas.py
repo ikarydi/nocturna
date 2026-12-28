@@ -158,12 +158,17 @@ class MixCreate(BaseModel):
     brief: str = Field(default="", max_length=2000)  # the mix's theme, shown in the description
     track_ids: list[int] = Field(default_factory=list, max_length=60)
     crossfade_s: float = Field(8.0, ge=0.0, le=30.0)
+    # reviewer overrides for this mix only
+    allow_clashes: str = Field(default="", max_length=300)  # reason; non-empty allows lanes/keys
+    closer_crossfade_s: float | None = Field(default=None, ge=0.0, le=30.0)  # into the last track
     actor: str = Actor
 
 
 class MixTracksUpdate(BaseModel):
     track_ids: list[int] = Field(max_length=60)
     crossfade_s: float | None = Field(default=None, ge=0.0, le=30.0)
+    allow_clashes: str | None = Field(default=None, max_length=300)  # "" turns the override off
+    closer_crossfade_s: float | None = Field(default=None, ge=-1.0, le=30.0)  # -1 removes it
     actor: str = Actor
 
 
@@ -188,6 +193,9 @@ class MixTrackOut(BaseModel):
 
 class MixOut(BaseModel):
     crossfade_s: float
+    crossfades_s: list[float] = []
+    allow_clashes: str = ""
+    closer_crossfade_s: float | None = None
     length_s: float
     length: str
     lane: str

@@ -128,22 +128,44 @@ def _tempo_jumps(a: Track, b: Track) -> list[str]:
     return out
 
 
-def mix_length(tracks: list[Track], crossfade_s: float) -> float:
+Fades = float | list[float]
+
+
+def fades(crossfade: Fades, n: int) -> list[float]:
+    """One crossfade per boundary between n tracks, from a single value or a list."""
+    if isinstance(crossfade, (int, float)):
+        return [float(crossfade)] * max(0, n - 1)
+    out = [float(x) for x in crossfade]
+    if len(out) != max(0, n - 1):
+        raise ValueError(f"{n} tracks need {max(0, n - 1)} crossfades, got {len(out)}")
+    return out
+
+
+def mix_length(tracks: list[Track], crossfade_s: Fades) -> float:
     durations = [t.duration_s or 0.0 for t in tracks]
-    return max(0.0, sum(durations) - crossfade_s * max(0, len(durations) - 1))
+    return max(0.0, sum(durations) - sum(fades(crossfade_s, len(durations))))
 
 
-def fit(tracks: list[Track], crossfade_s: float = DEFAULT_CROSSFADE_S) -> Fit:
-    """Check a running order. Blockers stop the compile; warnings are for the reviewer."""
-    result = Fit(length_s=mix_length(tracks, crossfade_s))
+def fit(tracks: list[Track], crossfade_s: Fades = DEFAULT_CROSSFADE_S,
+        allow_clashes: str = "") -> Fit:
+    """Check a running order. Blockers stop the compile; warnings are for the reviewer.
+
+    allow_clashes: a reviewer's reason to allow mixed lanes and key clashes in this one mix.
+    Those then become warnings (quoting the reason); every other blocker still blocks."""
+    xf = fades(crossfade_s, len(tracks))
+    result = Fit(length_s=mix_length(tracks, xf))
+    allowed = f" (allowed for this mix: {allow_clashes})" if allow_clashes else ""
+
+    def clash(msg: str) -> None:
+        (result.warnings if allow_clashes else result.blockers).append(msg + allowed)
+
     if len(tracks) < MIN_TRACKS:
         result.blockers.append(f"add at least {MIN_TRACKS} tracks")
     lanes = sorted({t.lane.strip() for t in tracks})
     if len(lanes) > 1:
-        result.blockers.append("one lane per mix: tracks come from " + ", ".join(
-            repr(x or "no lane") for x in lanes))
+        clash("one lane per mix: tracks come from " + ", ".join(repr(x or "no lane") for x in lanes))
     seen: set[int] = set()
-    for t in tracks:
+    for i, t in enumerate(tracks):
         if t.release_id in seen:
             result.blockers.append(f"{t.title!r} is in the mix twice")
         seen.add(t.release_id)
@@ -151,14 +173,19 @@ def fit(tracks: list[Track], crossfade_s: float = DEFAULT_CROSSFADE_S) -> Fit:
             result.blockers.append(f"{t.title!r} ({t.catalog_no}) is not approved")
         if not t.has_delivery:
             result.blockers.append(f"{t.title!r} ({t.catalog_no}) has no delivery file")
-        if t.duration_s is not None and t.duration_s < 2 * crossfade_s + 5:
-            result.blockers.append(f"{t.title!r} is too short for {crossfade_s:g} s crossfades")
+        around = (xf[i - 1] if i > 0 else 0.0) + (xf[i] if i < len(xf) else 0.0)
+        if t.duration_s is not None and t.duration_s < around + 5:
+            result.blockers.append(f"{t.title!r} is too short for its crossfades ({around:g} s)")
         if camelot(t.key) is None:
             result.warnings.append(f"{t.title!r}: key unknown, not checked")
         if not t.bpm:
             result.warnings.append(f"{t.title!r}: tempo unknown, not checked")
     for a, b in itertools.pairwise(tracks):
-        result.blockers.extend(_pair_problems(a, b))
+        for msg in _pair_problems(a, b):
+            if msg.startswith("key clash"):
+                clash(msg)
+            else:
+                result.blockers.append(msg)
         if beatless(a) or beatless(b):  # no beat to match: the reviewer listens, nothing blocks
             result.warnings.extend(f"{msg} (no beat, so not blocking)" for msg in _tempo_jumps(a, b))
     for t in tracks:  # no running order can save a track that fits nobody: say which one
@@ -196,6 +223,13 @@ def _order_cost(order: list[Track]) -> float:
 
 def _slowest(tracks: list[Track]) -> Track:
     return min(tracks, key=lambda t: (t.bpm or 10_000, t.lra if t.lra is not None else 99))
+
+
+def auto_order_keeping_closer(tracks: list[Track], keep_closer: bool) -> list[Track]:
+    """auto_order, but a chosen closer stays last when the mix has one."""
+    if keep_closer and len(tracks) > 2:
+        return auto_order(tracks[:-1]) + tracks[-1:]
+    return auto_order(tracks)
 
 
 def auto_order(tracks: list[Track]) -> list[Track]:
@@ -240,23 +274,24 @@ def clock(seconds: float, hours: bool | None = None) -> str:
     return f"{h}:{m:02d}:{sec:02d}" if hours else f"{m + 60 * h}:{sec:02d}"
 
 
-def starts(durations: list[float], crossfade_s: float) -> list[float]:
+def starts(durations: list[float], crossfade_s: Fades) -> list[float]:
     """Where each track begins in the mix: every crossfade pulls the next track earlier."""
+    xf = fades(crossfade_s, len(durations))
     out, t = [], 0.0
     for i, d in enumerate(durations):
         out.append(max(0.0, t))
-        t += d - crossfade_s if i < len(durations) - 1 else d
+        t += d - xf[i] if i < len(durations) - 1 else d
     return out
 
 
-def tracklist(tracks: list[Track], crossfade_s: float) -> list[tuple[float, str]]:
+def tracklist(tracks: list[Track], crossfade_s: Fades) -> list[tuple[float, str]]:
     total = mix_length(tracks, crossfade_s)
     times = starts([t.duration_s or 0.0 for t in tracks], crossfade_s)
     long = total >= 3600
     return [(s, f"{clock(s, long)} {t.title} ({t.catalog_no})") for s, t in zip(times, tracks)]
 
 
-def description(title: str, theme: str, lane: str, tracks: list[Track], crossfade_s: float,
+def description(title: str, theme: str, lane: str, tracks: list[Track], crossfade_s: Fades,
                 credits: list[str], disclosure: str = "") -> str:
     parts = [title]
     if theme.strip():
@@ -274,19 +309,20 @@ def description(title: str, theme: str, lane: str, tracks: list[Track], crossfad
 # ------------------------------------------------------------------ audio
 
 
-def build_filter(n: int, crossfade_s: float, sample_rate: int = 48000) -> str:
+def build_filter(n: int, crossfade_s: Fades, sample_rate: int = 48000) -> str:
+    xf = fades(crossfade_s, n)
     fmt = f"aformat=sample_fmts=fltp:sample_rates={sample_rate}:channel_layouts=stereo"
     parts = [f"[{i}:a]{fmt}[s{i}]" for i in range(n)]
     prev = "s0"
     for i in range(1, n):
         out = f"x{i}"
-        parts.append(f"[{prev}][s{i}]acrossfade=d={crossfade_s:g}:c1=qsin:c2=qsin[{out}]")
+        parts.append(f"[{prev}][s{i}]acrossfade=d={xf[i - 1]:g}:c1=qsin:c2=qsin[{out}]")
         prev = out
     parts.append(f"[{prev}]alimiter=limit=0.944:level=disabled[out]")  # -0.5 dBFS safety
     return ";".join(parts)
 
 
-def compile_audio(inputs: list[Path], out: Path, crossfade_s: float = DEFAULT_CROSSFADE_S,
+def compile_audio(inputs: list[Path], out: Path, crossfade_s: Fades = DEFAULT_CROSSFADE_S,
                   sample_rate: int = 48000) -> dict:
     """Join the tracks with equal-power crossfades into one 24-bit FLAC."""
     if len(inputs) < MIN_TRACKS:
@@ -299,7 +335,8 @@ def compile_audio(inputs: list[Path], out: Path, crossfade_s: float = DEFAULT_CR
              "-map", "[out]", "-ar", str(sample_rate), "-c:a", "flac", "-sample_fmt", "s32",
              "-bits_per_raw_sample", "24", "-compression_level", "5", str(out)]
     audio._run(args, timeout=4 * 3600)
-    return {"crossfade_s": crossfade_s, "curve": "qsin (equal power)", "sample_rate": sample_rate,
+    return {"crossfade_s": crossfade_s if isinstance(crossfade_s, (int, float)) else list(crossfade_s),
+            "curve": "qsin (equal power)", "sample_rate": sample_rate,
             "format": "flac 24-bit", "limiter_dbfs": -0.5, "inputs": len(inputs)}
 
 
@@ -308,6 +345,29 @@ def compile_audio(inputs: list[Path], out: Path, crossfade_s: float = DEFAULT_CR
 
 def crossfade_of(mix) -> float:
     return DEFAULT_CROSSFADE_S if mix.mix_crossfade_s is None else mix.mix_crossfade_s
+
+
+def options_of(mix) -> dict:
+    return dict(mix.mix_options or {})
+
+
+def allow_clashes_of(mix) -> str:
+    """The reviewer's reason for allowing mixed lanes / key clashes in this mix ('' = not allowed)."""
+    return (options_of(mix).get("allow_clashes") or "").strip()
+
+
+def has_closer(mix) -> bool:
+    return options_of(mix).get("closer_crossfade_s") is not None
+
+
+def fades_of(mix) -> list[float]:
+    """Every boundary uses the mix crossfade, except into the closer when one is set."""
+    n = len(mix.tracks)
+    xf = fades(crossfade_of(mix), n)
+    closer = options_of(mix).get("closer_crossfade_s")
+    if closer is not None and xf:
+        xf[-1] = float(closer)
+    return xf
 
 
 def track_of(release) -> Track:
@@ -329,7 +389,7 @@ def tracks_of(mix) -> list[Track]:
 
 
 def mix_fit(mix) -> Fit:
-    return fit(tracks_of(mix), crossfade_of(mix))
+    return fit(tracks_of(mix), fades_of(mix), allow_clashes_of(mix))
 
 
 def human_credits(mix) -> list[str]:
@@ -343,8 +403,9 @@ def human_credits(mix) -> list[str]:
 
 
 def lane_of(mix) -> str:
-    lanes = {(t.lane or "").strip() for t in mix.tracks}
-    return lanes.pop() if len(lanes) == 1 else ""
+    """The mix's lane: the one most of its tracks share (all of them, unless clashes are allowed)."""
+    lanes = [(t.lane or "").strip() for t in mix.tracks]
+    return max(dict.fromkeys(lanes), key=lanes.count) if lanes else ""
 
 
 def signature(mix) -> list[list[int]]:
@@ -363,7 +424,9 @@ def stale_reason(mix) -> str | None:
     p = take.provenance or {}
     if p.get("source") != "compilation":
         return None  # an uploaded or edited take: the reviewer owns it
-    if p.get("signature") != signature(mix) or p.get("crossfade_s") != crossfade_of(mix):
+    xf = fades_of(mix)
+    compiled = p.get("crossfades_s", fades(p.get("crossfade_s", DEFAULT_CROSSFADE_S), len(xf) + 1))
+    if p.get("signature") != signature(mix) or compiled != xf:
         return "compile again: the running order, a track or the crossfade changed"
     return None
 
@@ -380,7 +443,7 @@ def approval_blockers(mix) -> list[str]:
 
 def auto_description(mix) -> str:
     tracks = tracks_of(mix)
-    return description(mix.title, mix.brief or "", lane_of(mix), tracks, crossfade_of(mix),
+    return description(mix.title, mix.brief or "", lane_of(mix), tracks, fades_of(mix),
                        human_credits(mix))
 
 
@@ -393,7 +456,7 @@ def compile_mix(db, media_root: Path, mix):
         raise assets.AssetError("fix the mix first: " + "; ".join(result.blockers))
     if not audio.ffmpeg_available():
         raise assets.AssetError("ffmpeg is not installed (run scripts/setup-wsl.sh)")
-    crossfade = crossfade_of(mix)
+    crossfade = fades_of(mix)
     inputs, listed = [], []
     tracks = tracks_of(mix)
     times = starts([t.duration_s or 0.0 for t in tracks], crossfade)
@@ -420,7 +483,9 @@ def compile_mix(db, media_root: Path, mix):
         "source": "compilation",
         "tracks": listed,
         "signature": signature(mix),
-        "crossfade_s": crossfade,
+        "crossfade_s": crossfade_of(mix),
+        "crossfades_s": crossfade,
+        "allow_clashes": allow_clashes_of(mix),
         "settings": settings,
         "tool": "ffmpeg",
         "tool_version": audio.ffmpeg_version(),
