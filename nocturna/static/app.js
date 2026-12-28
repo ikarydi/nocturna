@@ -248,6 +248,10 @@ function render(r) {
         <label>Description<textarea name="description" rows="3" maxlength="5000" ${dis(reviewable)}>${esc(r.description)}</textarea></label>
         <label>Credits<textarea name="credits" rows="2" maxlength="2000" ${dis(reviewable)} placeholder="Produced and curated by …; generated with …">${esc(r.credits)}</textarea></label>
         <label>Tags<input name="tags" value="${esc(r.tags)}" maxlength="500" ${dis(reviewable)}></label>
+        <div class="row">
+          <label>Key (as heard)<input name="musical_key" value="${esc(r.musical_key || "")}" maxlength="20" placeholder="F major" ${dis(reviewable)}></label>
+          <label>BPM (as heard)<input name="bpm" type="number" min="40" max="200" value="${r.bpm ?? ""}" ${dis(reviewable)}></label>
+        </div>
         <label>Capture time (HH:MM, shown on the cover)<input name="capture_time" value="${esc(r.capture_time || "")}" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" ${dis(reviewable)}></label>
         <button type="submit" class="ghost" ${dis(reviewable)}>Save metadata</button>
       </form>
@@ -367,6 +371,8 @@ function render(r) {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(e.target));
     if (!data.capture_time) delete data.capture_time;
+    data.musical_key = data.musical_key ? data.musical_key : null;
+    data.bpm = data.bpm ? Number(data.bpm) : null;
     act(() => api(`/api/releases/${r.id}`, { method: "PATCH", body: JSON.stringify(data) }));
   };
   wireMix(r);

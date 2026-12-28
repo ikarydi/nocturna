@@ -76,6 +76,10 @@ def test_edit_rules(client):
     r = client.patch(f"/api/releases/{rid}", json={"description": "Night drive", "tags": "dark ambient"})
     assert r.status_code == 200 and r.json()["description"] == "Night drive"
     assert client.patch(f"/api/releases/{rid}", json={"brief": "x"}).status_code == 409
+    # Key and BPM can be corrected to what the audio really is, during review too.
+    r = client.patch(f"/api/releases/{rid}", json={"musical_key": "F major", "bpm": 62})
+    assert r.status_code == 200 and r.json()["musical_key"] == "F major" and r.json()["bpm"] == 62
+    assert client.patch(f"/api/releases/{rid}", json={"bpm": 500}).status_code == 422
     assert client.post(f"/api/releases/{rid}/run").status_code == 409
     assert client.post(f"/api/releases/{rid}/decision", json={"action": "publish"}).status_code == 422
 
