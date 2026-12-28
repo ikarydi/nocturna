@@ -113,9 +113,20 @@ ACCESS_TOKEN = f"{API}/oauth2/access_token/"
 REFRESH_MARGIN_S = 300
 
 
-def authorize_url(client_id: str, state: str) -> str:
+def pkce_pair() -> tuple[str, str]:
+    """(code_verifier, S256 code_challenge). Freesound requires PKCE with S256."""
+    import base64
+    import hashlib
+    import secrets
+    verifier = secrets.token_urlsafe(64)[:96]
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=")
+    return verifier, challenge.decode()
+
+
+def authorize_url(client_id: str, state: str, code_challenge: str) -> str:
     return str(httpx.URL(AUTHORIZE, params={"client_id": client_id, "response_type": "code",
-                                            "state": state}))
+                                            "state": state, "code_challenge": code_challenge,
+                                            "code_challenge_method": "S256"}))
 
 
 class TokenStore:
@@ -174,11 +185,15 @@ class FreesoundOAuth:
         except httpx.HTTPError as exc:
             raise FreesoundError(f"Freesound unreachable: {exc}") from exc
         if r.status_code != 200:
-            raise FreesoundError(f"Freesound refused the token request ({r.status_code})")
+            try:
+                why = r.json().get("error_description") or r.json().get("error") or ""
+            except ValueError:
+                why = ""
+            raise FreesoundError(f"Freesound refused the token request ({r.status_code}) {why}".strip())
         return self.store.save(r.json())
 
-    def exchange(self, code: str) -> dict:
-        return self._token(grant_type="authorization_code", code=code)
+    def exchange(self, code: str, code_verifier: str) -> dict:
+        return self._token(grant_type="authorization_code", code=code, code_verifier=code_verifier)
 
     def access_token(self) -> str:
         data = self.store.load()

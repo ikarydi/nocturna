@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlparse
 from nocturna.freesound import FreesoundOAuth, TokenStore
 
 
-def oauth_client(calls: list, original: bytes = b"RIFFfakewav"):
+def oauth_client(calls: list, original: bytes = b"RIFFfakewav", expected_challenge=None):
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         path = request.url.path
@@ -91,6 +91,14 @@ def oauth_client(calls: list, original: bytes = b"RIFFfakewav"):
             form = parse_qs(request.content.decode())
             assert form["client_id"] == ["cid"] and form["client_secret"] == ["k"]
             if form["grant_type"] == ["authorization_code"]:
+                import base64
+                import hashlib
+                verifier = form.get("code_verifier", [""])[0]
+                challenge = base64.urlsafe_b64encode(
+                    hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+                if expected_challenge and challenge != expected_challenge[0]:
+                    return httpx.Response(400, json={"error": "invalid_grant",
+                                                     "error_description": "PKCE mismatch"})
                 if form["code"] != ["good"]:
                     return httpx.Response(400, json={"error": "invalid_grant"})
                 return httpx.Response(200, json={"access_token": "A1", "refresh_token": "R1",
@@ -111,7 +119,7 @@ def test_token_store_is_private_and_refreshes(tmp_path):
     store = TokenStore(tmp_path / "t.json", clock=lambda: now[0])
     calls = []
     oauth = FreesoundOAuth("cid", "k", store, oauth_client(calls))
-    oauth.exchange("good")
+    oauth.exchange("good", "v" * 50)
     assert (store.path.stat().st_mode & 0o777) == 0o600
     assert oauth.access_token() == "A1" and store.status()["connected"]
     now[0] += 86399 - 100  # inside the refresh margin
@@ -133,10 +141,11 @@ def test_connect_callback_flow_and_original_import(settings, tmp_path):
     from .conftest import make_tone
     settings.freesound_client_id = "cid"
     settings.freesound_api_key = "k"
-    calls = []
+    calls, challenge = [], []
     app = create_app(settings, freesound_client=Freesound("k", fake_client()),
                      freesound_oauth_client=oauth_client(
-                         calls, make_tone(tmp_path / "orig.wav", seconds=2, volume=0.1).read_bytes()))
+                         calls, make_tone(tmp_path / "orig.wav", seconds=2, volume=0.1).read_bytes(),
+                         expected_challenge=challenge))
     with TestClient(app) as c:
         assert c.get("/health").json()["freesound_originals"] == {"configured": True, "connected": False}
         r = c.get("/api/freesound/connect", follow_redirects=False)
@@ -145,7 +154,9 @@ def test_connect_callback_flow_and_original_import(settings, tmp_path):
         q = parse_qs(url.query)
         assert url.netloc == "freesound.org" and url.path == "/apiv2/oauth2/authorize/"
         assert q["client_id"] == ["cid"] and q["response_type"] == ["code"]
+        assert q["code_challenge_method"] == ["S256"] and len(q["code_challenge"][0]) == 43
         state = q["state"][0]
+        challenge.append(q["code_challenge"][0])  # the token exchange must prove this verifier
         # a forged or replayed state is refused and nothing is stored
         assert c.get("/api/freesound/callback", params={"code": "good", "state": "x"}).status_code == 400
         r = c.get("/api/freesound/callback", params={"code": "good", "state": state}, follow_redirects=False)
@@ -179,3 +190,17 @@ def test_original_import_needs_connection(settings):
         r = c.post(f"/api/releases/{rid}/human/freesound", json={"sound_id": 1, "original": True})
         assert r.status_code == 503 and "FREESOUND_CLIENT_ID" in r.json()["detail"]
         assert c.get("/api/freesound/connect", follow_redirects=False).status_code == 503
+
+
+def test_callback_reports_freesound_error_description(settings):
+    from fastapi.testclient import TestClient
+
+    from nocturna.api import create_app
+    settings.freesound_client_id = "cid"
+    settings.freesound_api_key = "k"
+    with TestClient(create_app(settings, freesound_client=Freesound("k", fake_client()))) as c:
+        loc = c.get("/api/freesound/connect", follow_redirects=False).headers["location"]
+        state = parse_qs(urlparse(loc).query)["state"][0]
+        r = c.get("/api/freesound/callback", params={
+            "state": state, "error": "invalid_request", "error_description": "PKCE is required."})
+        assert r.status_code == 400 and "PKCE is required." in r.json()["detail"]

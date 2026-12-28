@@ -18,7 +18,14 @@ from sqlalchemy.orm import Session
 from . import __version__, assets, audio, card, covers, human, migrate, mixes, publishing, youtube
 from .config import Settings, get_settings
 from .db import make_engine, make_session_factory, session_scope
-from .freesound import Freesound, FreesoundError, FreesoundOAuth, TokenStore, authorize_url
+from .freesound import (
+    Freesound,
+    FreesoundError,
+    FreesoundOAuth,
+    TokenStore,
+    authorize_url,
+    pkce_pair,
+)
 from .generator import Generator, build_generator
 from .models import (
     CHECKLIST_ITEMS,
@@ -95,7 +102,8 @@ def create_app(
             raise HTTPException(503, str(exc)) from exc
 
     freesound_tokens = TokenStore(settings.freesound_token_path)
-    oauth_states: dict[str, float] = {}  # pending sign-ins: state -> issued at (CSRF guard)
+    # pending sign-ins: state -> (issued at, PKCE code_verifier); the state is the CSRF guard
+    oauth_states: dict[str, tuple[float, str]] = {}
 
     def get_freesound_oauth() -> FreesoundOAuth:
         try:
@@ -555,23 +563,26 @@ def create_app(
         """Step 1 of the one-time sign-in: send the browser to Freesound's consent page."""
         oauth = get_freesound_oauth()
         now = time.time()
-        for s, issued in list(oauth_states.items()):
+        for s, (issued, _) in list(oauth_states.items()):
             if now - issued > 600:
                 del oauth_states[s]
         state = secrets.token_urlsafe(24)
-        oauth_states[state] = now
-        return RedirectResponse(authorize_url(oauth.client_id, state), status_code=302)
+        verifier, challenge = pkce_pair()
+        oauth_states[state] = (now, verifier)
+        return RedirectResponse(authorize_url(oauth.client_id, state, challenge), status_code=302)
 
     @app.get("/api/freesound/callback")
-    def freesound_callback(code: str = "", state: str = "", error: str = ""):
+    def freesound_callback(code: str = "", state: str = "", error: str = "",
+                           error_description: str = ""):
         """Step 2: Freesound redirects here (the credential's callback URL) with a 10-minute code."""
-        issued = oauth_states.pop(state, None)
-        if issued is None or time.time() - issued > 600:
+        pending = oauth_states.pop(state, None)
+        if pending is None or time.time() - pending[0] > 600:
             raise HTTPException(400, "unknown or expired sign-in: press Connect Freesound again")
         if error or not code:
-            raise HTTPException(400, f"Freesound sign-in was not completed ({error or 'no code'})")
+            why = "; ".join(x for x in (error or "no code", error_description) if x)
+            raise HTTPException(400, f"Freesound sign-in was not completed ({why})")
         try:
-            get_freesound_oauth().exchange(code)
+            get_freesound_oauth().exchange(code, pending[1])
         except FreesoundError as exc:
             raise HTTPException(502, str(exc)) from exc
         return RedirectResponse("/?freesound=connected", status_code=303)
