@@ -379,6 +379,8 @@ def create_app(
     def decide(release_id: int, body: Decision, background: BackgroundTasks,
                db: Session = Depends(get_db)):
         release = load(db, release_id)
+        if body.action == "resubmit" and release.latest_asset("take") is None:
+            raise HTTPException(409, "upload a take before resubmitting for review")
         try:
             transition(db, release, body.action, note=body.note, actor=body.actor)
         except TransitionError as exc:

@@ -74,7 +74,7 @@ METADATA_FIELDS = {"title", "description", "credits", "tags", "capture_time", "m
 
 
 class Decision(BaseModel):
-    action: Literal["approve", "reject", "reopen"]
+    action: Literal["approve", "reject", "reopen", "resubmit"]
     note: str = Field(default="", max_length=2000)
     actor: str = Actor
 
