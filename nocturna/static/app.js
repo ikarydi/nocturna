@@ -68,6 +68,8 @@ function mixSection(r, reviewable) {
   return `
     <div class="section">
       <h2>Mix · ${m.tracks.length} tracks · ${esc(m.length)} · ${m.crossfade_s}s crossfades${m.lane ? ` · ${esc(m.lane)}` : ""}</h2>
+      ${m.allow_clashes ? `<p class="warn">Override: mixed lanes and key clashes are allowed in this mix (${esc(m.allow_clashes)}).</p>` : ""}
+      ${m.closer_crossfade_s != null ? `<p class="muted">Closer: the last track comes in over a ${m.closer_crossfade_s}s crossfade and stays last when auto-ordering.</p>` : ""}
       ${m.blockers.length ? `<ul class="blockers">${m.blockers.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>` : `<p class="ok-note">Every neighbour fits: same lane, compatible keys, tempos within 6 %.</p>`}
       ${m.warnings.length ? `<ul class="notes">${m.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
       ${m.stale ? `<p class="warn">${esc(m.stale)}</p>` : ""}

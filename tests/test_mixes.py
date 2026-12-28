@@ -72,7 +72,7 @@ def test_fit_blocks_mixed_lanes_and_unapproved():
 
 
 def test_fit_blocks_too_short_and_duplicate():
-    result = mixes.fit([t(1, "F minor", 62, duration=15), t(1, "F minor", 62)], crossfade_s=8)
+    result = mixes.fit([t(1, "F minor", 62, duration=12), t(1, "F minor", 62)], crossfade_s=8)
     assert any("too short" in b for b in result.blockers)
     assert any("twice" in b for b in result.blockers)
 
@@ -288,3 +288,61 @@ def test_tempo_is_a_warning_not_a_blocker_for_beatless_lanes():
     # and a lane with a beat still blocks on tempo
     assert any("tempo jump" in b for b in mixes.fit([t(1, "F minor", 120), t(2, "F minor", 134)]).blockers)
     assert mixes.beatless(t(1, "C", 60, lane=lane)) and not mixes.beatless(t(1, "C", 60))
+
+
+def test_allow_clashes_turns_lane_and_key_clashes_into_warnings():
+    lane = "Dark ambient - sleep and focus"
+    tracks = [t(1, "D minor", 60, lane=lane), t(2, "F major", 62, lane=lane),
+              t(3, "C# minor", 120, lane="Infrared house")]
+    strict = mixes.fit(tracks)
+    assert any(b.startswith("one lane per mix") for b in strict.blockers)
+    assert any(b.startswith("key clash") for b in strict.blockers)
+    loose = mixes.fit(tracks, allow_clashes="closer chosen by J")
+    assert not loose.blockers
+    assert any(w.startswith("key clash") and "closer chosen by J" in w for w in loose.warnings)
+    assert any(w.startswith("one lane per mix") for w in loose.warnings)
+    # other blockers are never overridden
+    unapproved = [*tracks[:2], t(3, "C# minor", 120, lane="Infrared house", approved=False)]
+    assert any("not approved" in b for b in mixes.fit(unapproved, allow_clashes="x").blockers)
+
+
+def test_per_boundary_crossfades():
+    tracks = [t(1, "D minor", 60, duration=100), t(2, "D minor", 60, duration=100),
+              t(3, "D minor", 60, duration=100)]
+    assert mixes.fades(8, 3) == [8.0, 8.0]
+    assert mixes.mix_length(tracks, [8, 20]) == 272
+    assert mixes.starts([100, 100, 100], [8, 20]) == [0, 92, 172]
+    assert "acrossfade=d=8:" in mixes.build_filter(3, [8, 20]) and "acrossfade=d=20:" in mixes.build_filter(3, [8, 20])
+    with pytest.raises(ValueError):
+        mixes.fades([8], 3)
+
+
+def test_auto_order_keeps_the_closer_last():
+    lane = "Dark ambient - sleep and focus"
+    tracks = [t(1, "F major", 62, lane=lane), t(2, "D minor", 50, lane=lane),
+              t(3, "A minor", 60, lane=lane), t(4, "C# minor", 120, lane="Infrared house")]
+    order = mixes.auto_order_keeping_closer(tracks, keep_closer=True)
+    assert order[-1].release_id == 4 and sorted(x.release_id for x in order[:-1]) == [1, 2, 3]
+
+
+@needs_ffmpeg
+def test_mix_override_and_closer_compile_end_to_end(client, tmp_path):
+    a = approved_track(client, tmp_path, "Lamp Left On", "F minor", 62)
+    b = approved_track(client, tmp_path, "Crescent", "C# minor", 120, lane="Infrared house")
+    mix = client.post("/api/mixes", json={"title": "Night Hours", "track_ids": [a, b], "crossfade_s": 4,
+                                          "allow_clashes": "Crescent as closer, J's call",
+                                          "closer_crossfade_s": 6}).json()
+    m = mix["mix"]
+    assert m["blockers"] == [] and m["allow_clashes"] == "Crescent as closer, J's call"
+    assert m["crossfades_s"] == [6.0] and m["closer_crossfade_s"] == 6
+    assert any("allowed for this mix" in w for w in m["warnings"])
+    r = client.post(f"/api/releases/{mix['id']}/compile", json={})
+    assert r.status_code == 200, r.text
+    detail = r.json()
+    take = [x for x in detail["assets"] if x["kind"] == "take"][-1]
+    assert take["provenance"]["crossfades_s"] == [6.0] and detail["mix"]["stale"] is None
+    # turning the override off blocks again; removing the closer goes back to the mix crossfade
+    r = client.put(f"/api/releases/{mix['id']}/tracks",
+                   json={"track_ids": [a, b], "allow_clashes": "", "closer_crossfade_s": -1}).json()
+    assert any(x.startswith("one lane per mix") for x in r["mix"]["blockers"])
+    assert r["mix"]["crossfades_s"] == [4.0] and r["mix"]["stale"]
