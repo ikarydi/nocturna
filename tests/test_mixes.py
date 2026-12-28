@@ -53,7 +53,7 @@ def test_bpm_folding():
     assert mixes.bpm_step(None, 90) is None
 
 
-def t(i, key, bpm, lane="dark ambient", duration=400.0, lra=6.0, **kw):
+def t(i, key, bpm, lane="deep house", duration=400.0, lra=6.0, **kw):
     return Track(release_id=i, title=f"T{i}", catalog_no=f"NCT-{i:04d}", lane=lane, bpm=bpm,
                  key=key, duration_s=duration, lra=lra, **kw)
 
@@ -274,3 +274,17 @@ def test_loop_upload_is_measured(client, tmp_path):
     assert asset["width"] == 512 and asset["duration_s"] == pytest.approx(3, abs=0.2)
     assert any("upscaled" in w for w in asset["qc_warnings"])
     assert make_image  # cover helper stays available for publishing tests
+
+
+def test_tempo_is_a_warning_not_a_blocker_for_beatless_lanes():
+    lane = "Dark ambient - sleep and focus"
+    result = mixes.fit([t(1, "D minor", 60, lane=lane), t(2, "F major", 55, lane=lane),
+                        t(3, "D minor", 50, lane=lane)])
+    assert not any("tempo jump" in b for b in result.blockers)
+    assert sum("tempo jump" in w and "not blocking" in w for w in result.warnings) == 2
+    # keys still block in a beatless lane
+    clash = mixes.fit([t(1, "D minor", 60, lane=lane), t(2, "B major", 60, lane=lane)])
+    assert any("key clash" in b for b in clash.blockers)
+    # and a lane with a beat still blocks on tempo
+    assert any("tempo jump" in b for b in mixes.fit([t(1, "F minor", 120), t(2, "F minor", 134)]).blockers)
+    assert mixes.beatless(t(1, "C", 60, lane=lane)) and not mixes.beatless(t(1, "C", 60))
