@@ -208,6 +208,8 @@ class MixOut(BaseModel):
 class FreesoundImport(BaseModel):
     sound_id: int = Field(ge=1)
     actor: str = Actor
+    # the uploaded original (needs the one-time Connect Freesound sign-in) instead of the MP3 preview
+    original: bool = False
 
 
 class ReleaseOut(BaseModel):

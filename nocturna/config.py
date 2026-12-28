@@ -26,6 +26,10 @@ class Settings(BaseSettings):
 
     # Human layer: Freesound search and import (free key at https://freesound.org/apiv2/apply).
     freesound_api_key: str = ""
+    # Original (full-quality) downloads need OAuth2: the API credential's Client ID (the API key
+    # above is its client secret) and a one-time "Connect Freesound" sign-in from the dashboard.
+    freesound_client_id: str = ""
+    freesound_token_path: Path = Path("./data/freesound-token.json")
 
     # Covers: optional font files (an italic serif and a monospace); system fonts otherwise.
     cover_font_serif: str | None = None

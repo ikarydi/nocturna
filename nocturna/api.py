@@ -1,5 +1,7 @@
 import json
 import random
+import secrets
+import time
 import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
@@ -7,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
@@ -16,7 +18,7 @@ from sqlalchemy.orm import Session
 from . import __version__, assets, audio, card, covers, human, migrate, mixes, publishing, youtube
 from .config import Settings, get_settings
 from .db import make_engine, make_session_factory, session_scope
-from .freesound import Freesound, FreesoundError
+from .freesound import Freesound, FreesoundError, FreesoundOAuth, TokenStore, authorize_url
 from .generator import Generator, build_generator
 from .models import (
     CHECKLIST_ITEMS,
@@ -72,6 +74,7 @@ def create_app(
     generator: Generator | None = None,
     uploader_factory: Callable[[], youtube.Uploader] | None = None,
     freesound_client: Freesound | None = None,
+    freesound_oauth_client=None,
 ) -> FastAPI:
     settings = settings or get_settings()
     engine = make_engine(settings.database_url)
@@ -88,6 +91,16 @@ def create_app(
             return freesound_client
         try:
             return Freesound(settings.freesound_api_key)
+        except FreesoundError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    freesound_tokens = TokenStore(settings.freesound_token_path)
+    oauth_states: dict[str, float] = {}  # pending sign-ins: state -> issued at (CSRF guard)
+
+    def get_freesound_oauth() -> FreesoundOAuth:
+        try:
+            return FreesoundOAuth(settings.freesound_client_id, settings.freesound_api_key,
+                                  freesound_tokens, freesound_oauth_client)
         except FreesoundError as exc:
             raise HTTPException(503, str(exc)) from exc
 
@@ -205,6 +218,8 @@ def create_app(
             "generator": gen,
             "ffmpeg": audio.ffmpeg_version(),
             "freesound_enabled": bool(settings.freesound_api_key) or freesound_client is not None,
+            "freesound_originals": {"configured": bool(settings.freesound_client_id),
+                                    **freesound_tokens.status()},
             "youtube": {
                 "enabled": settings.youtube_enabled,
                 "auto_schedule": settings.youtube_auto_schedule,
@@ -535,6 +550,41 @@ def create_app(
         except FreesoundError as exc:
             raise HTTPException(502, str(exc)) from exc
 
+    @app.get("/api/freesound/connect")
+    def freesound_connect():
+        """Step 1 of the one-time sign-in: send the browser to Freesound's consent page."""
+        oauth = get_freesound_oauth()
+        now = time.time()
+        for s, issued in list(oauth_states.items()):
+            if now - issued > 600:
+                del oauth_states[s]
+        state = secrets.token_urlsafe(24)
+        oauth_states[state] = now
+        return RedirectResponse(authorize_url(oauth.client_id, state), status_code=302)
+
+    @app.get("/api/freesound/callback")
+    def freesound_callback(code: str = "", state: str = "", error: str = ""):
+        """Step 2: Freesound redirects here (the credential's callback URL) with a 10-minute code."""
+        issued = oauth_states.pop(state, None)
+        if issued is None or time.time() - issued > 600:
+            raise HTTPException(400, "unknown or expired sign-in: press Connect Freesound again")
+        if error or not code:
+            raise HTTPException(400, f"Freesound sign-in was not completed ({error or 'no code'})")
+        try:
+            get_freesound_oauth().exchange(code)
+        except FreesoundError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return RedirectResponse("/?freesound=connected", status_code=303)
+
+    @app.get("/api/freesound/status")
+    def freesound_status():
+        return {"configured": bool(settings.freesound_client_id), **freesound_tokens.status()}
+
+    @app.post("/api/freesound/disconnect")
+    def freesound_disconnect():
+        freesound_tokens.clear()
+        return {"configured": bool(settings.freesound_client_id), "connected": False}
+
     @app.post("/api/releases/{release_id}/human/freesound", response_model=AssetOut,
               status_code=201)
     def freesound_import(release_id: int, body: FreesoundImport, db: Session = Depends(get_db),
@@ -552,13 +602,21 @@ def create_app(
         except human.LicenceError as exc:
             raise HTTPException(422, f"{sound.name}: {exc}") from exc
         n = len(release.assets) + 1
+        ext = (sound.original_type if body.original else "mp3") or "wav"
         dest = assets.release_dir(media_root, release) / (
-            f"human-{n:03d}-freesound-{sound.id}-{assets.safe_name(sound.name)}.mp3")
+            f"human-{n:03d}-freesound-{sound.id}-{assets.safe_name(sound.name)}.{ext}")
+        if body.original:
+            source = human.check("freesound", sound.licence or sound.licence_url, sound.username,
+                                 sound.name, sound.url, "Freesound original upload")
         try:
-            fs.download_preview(sound, dest, settings.max_upload_mb << 20)
+            if body.original:
+                get_freesound_oauth().download_original(sound.id, dest, settings.max_upload_mb << 20)
+            else:
+                fs.download_preview(sound, dest, settings.max_upload_mb << 20)
             asset = assets.register(
                 db, media_root, release, kind="human", path=dest, original_name=sound.name,
                 provenance={**source.as_provenance(), "freesound_id": sound.id,
+                            "freesound_file": "original" if body.original else "preview",
                             "license_url": sound.licence_url, "uploaded_by": body.actor or None,
                             "uploaded_at": datetime.now(UTC).isoformat()},
             )

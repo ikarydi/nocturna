@@ -42,8 +42,27 @@ and upload the result as a new take instead.
 
 Set `FREESOUND_API_KEY` (free at https://freesound.org/apiv2/apply) and the dashboard shows a
 search box. Only CC0 and CC BY results get a **Use** button. Import stores Freesound's
-high-quality MP3 preview with its licence, author and link. Download the original from
-Freesound for a final mix if the preview is not good enough.
+high-quality MP3 preview with its licence, author and link.
+
+### Original files (one-time sign-in)
+
+Freesound serves the uploaded original only to a signed-in user (OAuth2); the API key alone
+gets a 401. To switch imports to originals:
+
+1. On https://freesound.org/apiv2/apply, edit the API credential and set its callback URL to
+   `http://localhost:8000/api/freesound/callback`.
+2. Put the credential's Client ID in `.env` as `FREESOUND_CLIENT_ID` (the API key is its client
+   secret) and restart the desk.
+3. In the dashboard's human-layer section, press **Connect Freesound**, sign in and allow access.
+
+The token is stored in `data/freesound-token.json` (owner-readable only, git-ignored) and is
+refreshed automatically; it is never returned by the API. From then on **Use** imports the
+original file. For sounds already used outside the desk:
+
+    .venv/bin/python -m nocturna.freesound originals 869844 836484 --dest data/originals
+
+`POST /api/freesound/disconnect` deletes the stored token; you can also revoke access in your
+Freesound settings.
 
 ## Credits
 
