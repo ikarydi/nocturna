@@ -402,6 +402,38 @@ def human_credits(mix) -> list[str]:
     return lines
 
 
+DESCRIPTION_MAX = 4800  # the desk and YouTube cap descriptions at 5000 characters
+
+
+def compact_credits(mix) -> list[str]:
+    """Credits grouped per author and licence, for mixes whose full list would not fit.
+
+    Every author still gets a line; CC BY lines keep the licence and a link to the author's
+    Freesound page, so attribution survives the shorter form."""
+    groups: dict[tuple, list[str]] = {}
+    other: list[str] = []
+    for track in mix.tracks:
+        for asset in track.assets:
+            if asset.kind != "human":
+                continue
+            prov = asset.provenance or {}
+            if prov.get("source_type") == "freesound" and prov.get("author"):
+                key = (prov["author"], prov.get("license") or "", bool(prov.get("needs_credit")))
+                url = prov.get("source_url") or ""
+                ids = groups.setdefault(key, [])
+                if url not in ids:
+                    ids.append(url)
+            elif (line := human.credit_line(prov)) and line not in other:
+                other.append(line)
+    lines = []
+    for (author, lic, needs), urls in groups.items():
+        n = f"{len(urls)} sound{'s' if len(urls) != 1 else ''}"
+        page = f"https://freesound.org/people/{author}/"
+        lines.append(f"{author} via Freesound: {n}, {lic} ({page})" if needs
+                     else f"{author} via Freesound: {n} ({lic})")
+    return lines + other
+
+
 def lane_of(mix) -> str:
     """The mix's lane: the one most of its tracks share (all of them, unless clashes are allowed)."""
     lanes = [(t.lane or "").strip() for t in mix.tracks]
@@ -443,8 +475,12 @@ def approval_blockers(mix) -> list[str]:
 
 def auto_description(mix) -> str:
     tracks = tracks_of(mix)
-    return description(mix.title, mix.brief or "", lane_of(mix), tracks, fades_of(mix),
+    full = description(mix.title, mix.brief or "", lane_of(mix), tracks, fades_of(mix),
                        human_credits(mix))
+    if len(full) <= DESCRIPTION_MAX:
+        return full
+    return description(mix.title, mix.brief or "", lane_of(mix), tracks, fades_of(mix),
+                       compact_credits(mix))
 
 
 def compile_mix(db, media_root: Path, mix):

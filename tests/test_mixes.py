@@ -346,3 +346,24 @@ def test_mix_override_and_closer_compile_end_to_end(client, tmp_path):
                    json={"track_ids": [a, b], "allow_clashes": "", "closer_crossfade_s": -1}).json()
     assert any(x.startswith("one lane per mix") for x in r["mix"]["blockers"])
     assert r["mix"]["crossfades_s"] == [4.0] and r["mix"]["stale"]
+
+
+def test_long_credit_lists_are_grouped_so_attribution_fits():
+    from types import SimpleNamespace as NS
+
+    def fs(i, author, by):
+        return NS(kind="human", provenance={
+            "source_type": "freesound", "author": author, "title": f"Sound {i} with a long descriptive name",
+            "license": "CC BY 3.0" if by else "CC0 1.0", "needs_credit": by,
+            "source_url": f"https://freesound.org/people/{author}/sounds/{i}/"})
+
+    tracks = [NS(assets=[fs(t * 100 + i, "MTG" if i % 2 else "TEDAgame", bool(i % 2)) for i in range(20)],
+                 title=f"T{t}", catalog_no=f"NCT-{t}", lane="dark ambient", bpm=60, musical_key="D minor",
+                 status=NS(value="approved"), latest_asset=lambda kind: None, duration_s=540, id=t)
+              for t in range(9)]
+    mix = NS(tracks=tracks, title="Night Hours", brief="", mix_options={}, mix_crossfade_s=8)
+    lines = mixes.compact_credits(mix)
+    assert lines == ["TEDAgame via Freesound: 90 sounds (CC0 1.0)",
+                     "MTG via Freesound: 90 sounds, CC BY 3.0 (https://freesound.org/people/MTG/)"]
+    text = mixes.auto_description(mix)
+    assert len(text) <= mixes.DESCRIPTION_MAX and "MTG via Freesound" in text
