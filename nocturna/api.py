@@ -57,6 +57,9 @@ from .workflow import build_workflow
 STATIC_DIR = Path(__file__).parent / "static"
 EDITABLE = {ReleaseStatus.draft, ReleaseStatus.rejected, ReleaseStatus.failed}
 REVIEWABLE = EDITABLE | {ReleaseStatus.review}
+# Key and tempo describe the audio as heard; correcting them changes no content, so it is
+# allowed on approved releases too (mixes check neighbours by them), and logged.
+MEASURED_FIELDS = {"musical_key", "bpm"}
 AI_DISCLOSURE = (
     "This track was created with the help of generative AI, layered with real human-made "
     "recordings, and curated, edited and approved by a human. YouTube uploads always set "
@@ -284,14 +287,24 @@ def create_app(
         return to_out(load(db, release_id), ReleaseDetail)
 
     @app.patch("/api/releases/{release_id}", response_model=ReleaseDetail)
-    def update_release(release_id: int, body: ReleaseUpdate, db: Session = Depends(get_db)):
+    def update_release(release_id: int, body: ReleaseUpdate, actor: str = "",
+                       db: Session = Depends(get_db)):
         release = load(db, release_id)
         changes = body.model_dump(exclude_unset=True)
-        allowed = REVIEWABLE if set(changes) <= METADATA_FIELDS else EDITABLE
+        if set(changes) <= MEASURED_FIELDS:
+            allowed = REVIEWABLE | {ReleaseStatus.approved}  # facts about the audio, not content
+        elif set(changes) <= METADATA_FIELDS:
+            allowed = REVIEWABLE
+        else:
+            allowed = EDITABLE
         if release.status not in allowed:
             raise HTTPException(409, f"cannot edit these fields in status {release.status.value!r}")
         if "template_id" in changes:
             load_template(db, changes["template_id"])
+        if release.status == ReleaseStatus.approved:
+            note = ", ".join(f"{k} {getattr(release, k)!r} → {v!r}" for k, v in changes.items())
+            release.events.append(ReleaseEvent(action="correct_metadata", from_status="approved",
+                                               to_status="approved", actor=actor, note=note))
         for key, value in changes.items():
             setattr(release, key, value)
         db.commit()

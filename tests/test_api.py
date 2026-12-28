@@ -80,6 +80,22 @@ def test_edit_rules(client):
     r = client.patch(f"/api/releases/{rid}", json={"musical_key": "F major", "bpm": 62})
     assert r.status_code == 200 and r.json()["musical_key"] == "F major" and r.json()["bpm"] == 62
     assert client.patch(f"/api/releases/{rid}", json={"bpm": 500}).status_code == 422
+
+
+def test_key_and_bpm_corrections_on_approved_releases(client, settings):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from nocturna.models import Release, ReleaseStatus
+
+    rid = to_review(client)["id"]
+    with Session(create_engine(settings.database_url)) as db:  # approve directly; the gate has its own tests
+        db.get(Release, rid).status = ReleaseStatus.approved
+        db.commit()
+    r = client.patch(f"/api/releases/{rid}", params={"actor": "J"}, json={"musical_key": "D minor", "bpm": 60})
+    assert r.status_code == 200 and r.json()["musical_key"] == "D minor"
+    assert any(e["action"] == "correct_metadata" and "D minor" in e["note"] for e in r.json()["events"])
+    assert client.patch(f"/api/releases/{rid}", json={"title": "New"}).status_code == 409
     assert client.post(f"/api/releases/{rid}/run").status_code == 409
     assert client.post(f"/api/releases/{rid}/decision", json={"action": "publish"}).status_code == 422
 
