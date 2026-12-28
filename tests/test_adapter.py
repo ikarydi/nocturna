@@ -109,6 +109,23 @@ def test_errors_are_wrapped(tmp_path):
     assert not (tmp_path / "e.flac").exists() and not (tmp_path / "e.flac.part").exists()
 
 
+@pytest.mark.parametrize("models, expected", [
+    ({"default_model": "acestep-v15-turbo"}, "acestep-v15-turbo"),
+    ({"object": "list", "data": [{"id": "acestep/acestep-v15-turbo"}]}, "acestep-v15-turbo"),
+    ([{"id": "acestep/acestep-v15-sft"}], "acestep-v15-sft"),
+    ([], None),
+])
+def test_health_reads_both_model_list_shapes(models, expected):
+    def handler(req):
+        if req.url.path == "/health":
+            return httpx.Response(200, json=env({"status": "ok"}))
+        # Newer ACE-Step answers /v1/models without the {"data": ...} envelope around a list.
+        return httpx.Response(200, json=models if isinstance(models, dict) and "object" in models
+                              else env(models))
+
+    assert mock_client(handler).health()["default_model"] == expected
+
+
 def test_adapter_health_unreachable(tmp_path):
     def refused(req):
         raise httpx.ConnectError("refused")

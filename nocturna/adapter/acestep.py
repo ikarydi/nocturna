@@ -15,6 +15,22 @@ class AceStepError(RuntimeError):
     pass
 
 
+def _default_model(models: Any) -> str | None:
+    """The model ACE-Step serves by default, from either shape of its /v1/models answer.
+
+    Older builds answer {"default_model": ...}; newer ones answer an OpenAI-style list,
+    {"object": "list", "data": [{"id": "acestep/<model>"}, ...]}, which unwraps to the list.
+    """
+    if isinstance(models, dict):
+        if models.get("default_model"):
+            return models["default_model"]
+        models = models.get("data") or []
+    if isinstance(models, list) and models and isinstance(models[0], dict):
+        model_id = models[0].get("id") or models[0].get("name")
+        return model_id.split("/", 1)[-1] if model_id else None
+    return None
+
+
 def _unwrap(response: httpx.Response) -> Any:
     try:
         response.raise_for_status()
@@ -114,7 +130,7 @@ class AceStepClient:
             models = _unwrap(self._get("/v1/models", timeout=5.0))
         except AceStepError:
             models = {}
-        return {"acestep": data, "default_model": (models or {}).get("default_model")}
+        return {"acestep": data, "default_model": _default_model(models)}
 
     def submit(self, task: dict[str, Any]) -> str:
         data = _unwrap(self._post("/release_task", task))
