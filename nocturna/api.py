@@ -57,6 +57,9 @@ from .workflow import build_workflow
 STATIC_DIR = Path(__file__).parent / "static"
 EDITABLE = {ReleaseStatus.draft, ReleaseStatus.rejected, ReleaseStatus.failed}
 REVIEWABLE = EDITABLE | {ReleaseStatus.review}
+# Key and tempo describe the audio as heard; correcting them changes no content, so it is
+# allowed on approved releases too (mixes check neighbours by them), and logged.
+MEASURED_FIELDS = {"musical_key", "bpm"}
 AI_DISCLOSURE = (
     "This track was created with the help of generative AI, layered with real human-made "
     "recordings, and curated, edited and approved by a human. YouTube uploads always set "
@@ -135,16 +138,19 @@ def create_app(
     def mix_out(release: Release) -> MixOut:
         crossfade = mixes.crossfade_of(release)
         tracks = mixes.tracks_of(release)
-        result = mixes.fit(tracks, crossfade)
+        result = mixes.mix_fit(release)
         long = result.length_s >= 3600
-        times = mixes.starts([t.duration_s or 0.0 for t in tracks], crossfade)
+        times = mixes.starts([t.duration_s or 0.0 for t in tracks], mixes.fades_of(release))
         rows = [MixTrackOut(
             position=i + 1, release_id=t.release_id, catalog_no=t.catalog_no, title=t.title,
             status=r.status.value, lane=t.lane, bpm=t.bpm, musical_key=t.key,
             camelot=mixes.camelot(t.key), duration_s=t.duration_s, lra=t.lra,
             start=mixes.clock(start, long),
         ) for i, (t, r, start) in enumerate(zip(tracks, release.tracks, times))]
-        return MixOut(crossfade_s=crossfade, length_s=round(result.length_s, 1),
+        return MixOut(crossfade_s=crossfade, crossfades_s=mixes.fades_of(release),
+                      allow_clashes=mixes.allow_clashes_of(release),
+                      closer_crossfade_s=mixes.options_of(release).get("closer_crossfade_s"),
+                      length_s=round(result.length_s, 1),
                       length=mixes.clock(result.length_s), lane=mixes.lane_of(release),
                       tracks=rows, blockers=result.blockers, warnings=result.warnings,
                       stale=mixes.stale_reason(release) if release.mix_tracks else None)
@@ -281,14 +287,24 @@ def create_app(
         return to_out(load(db, release_id), ReleaseDetail)
 
     @app.patch("/api/releases/{release_id}", response_model=ReleaseDetail)
-    def update_release(release_id: int, body: ReleaseUpdate, db: Session = Depends(get_db)):
+    def update_release(release_id: int, body: ReleaseUpdate, actor: str = "",
+                       db: Session = Depends(get_db)):
         release = load(db, release_id)
         changes = body.model_dump(exclude_unset=True)
-        allowed = REVIEWABLE if set(changes) <= METADATA_FIELDS else EDITABLE
+        if set(changes) <= MEASURED_FIELDS:
+            allowed = REVIEWABLE | {ReleaseStatus.approved}  # facts about the audio, not content
+        elif set(changes) <= METADATA_FIELDS:
+            allowed = REVIEWABLE
+        else:
+            allowed = EDITABLE
         if release.status not in allowed:
             raise HTTPException(409, f"cannot edit these fields in status {release.status.value!r}")
         if "template_id" in changes:
             load_template(db, changes["template_id"])
+        if release.status == ReleaseStatus.approved:
+            note = ", ".join(f"{k} {getattr(release, k)!r} → {v!r}" for k, v in changes.items())
+            release.events.append(ReleaseEvent(action="correct_metadata", from_status="approved",
+                                               to_status="approved", actor=actor, note=note))
         for key, value in changes.items():
             setattr(release, key, value)
         db.commit()
@@ -363,6 +379,8 @@ def create_app(
     def decide(release_id: int, body: Decision, background: BackgroundTasks,
                db: Session = Depends(get_db)):
         release = load(db, release_id)
+        if body.action == "resubmit" and release.latest_asset("take") is None:
+            raise HTTPException(409, "upload a take before resubmitting for review")
         try:
             transition(db, release, body.action, note=body.note, actor=body.actor)
         except TransitionError as exc:
@@ -591,7 +609,9 @@ def create_app(
     def create_mix(body: MixCreate, db: Session = Depends(get_db)):
         release = Release(title=body.title, brief=body.brief, kind="mix", lane="",
                           mix_crossfade_s=body.crossfade_s, status=ReleaseStatus.draft,
-                          checklist={}, duration_s=0)
+                          checklist={}, duration_s=0,
+                          mix_options={"allow_clashes": body.allow_clashes.strip(),
+                                       "closer_crossfade_s": body.closer_crossfade_s})
         release.events.append(ReleaseEvent(action="create", from_status=None, to_status="draft",
                                            actor=body.actor, note="long-play mix"))
         db.add(release)
@@ -607,6 +627,12 @@ def create_app(
             raise HTTPException(409, f"cannot change tracks in status {release.status.value!r}")
         if body.crossfade_s is not None:
             release.mix_crossfade_s = body.crossfade_s
+        options = mixes.options_of(release)
+        if body.allow_clashes is not None:
+            options["allow_clashes"] = body.allow_clashes.strip()
+        if body.closer_crossfade_s is not None:
+            options["closer_crossfade_s"] = None if body.closer_crossfade_s < 0 else body.closer_crossfade_s
+        release.mix_options = options
         set_tracks(db, release, body.track_ids)
         status = release.status.value
         release.events.append(ReleaseEvent(
@@ -620,7 +646,7 @@ def create_app(
         release = load_mix(db, release_id)
         if release.status not in REVIEWABLE:
             raise HTTPException(409, f"cannot change tracks in status {release.status.value!r}")
-        order = mixes.auto_order(mixes.tracks_of(release))
+        order = mixes.auto_order_keeping_closer(mixes.tracks_of(release), mixes.has_closer(release))
         set_tracks(db, release, [t.release_id for t in order])
         status = release.status.value
         result = mixes.mix_fit(release)

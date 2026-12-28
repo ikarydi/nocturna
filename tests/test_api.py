@@ -80,6 +80,22 @@ def test_edit_rules(client):
     r = client.patch(f"/api/releases/{rid}", json={"musical_key": "F major", "bpm": 62})
     assert r.status_code == 200 and r.json()["musical_key"] == "F major" and r.json()["bpm"] == 62
     assert client.patch(f"/api/releases/{rid}", json={"bpm": 500}).status_code == 422
+
+
+def test_key_and_bpm_corrections_on_approved_releases(client, settings):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from nocturna.models import Release, ReleaseStatus
+
+    rid = to_review(client)["id"]
+    with Session(create_engine(settings.database_url)) as db:  # approve directly; the gate has its own tests
+        db.get(Release, rid).status = ReleaseStatus.approved
+        db.commit()
+    r = client.patch(f"/api/releases/{rid}", params={"actor": "J"}, json={"musical_key": "D minor", "bpm": 60})
+    assert r.status_code == 200 and r.json()["musical_key"] == "D minor"
+    assert any(e["action"] == "correct_metadata" and "D minor" in e["note"] for e in r.json()["events"])
+    assert client.patch(f"/api/releases/{rid}", json={"title": "New"}).status_code == 409
     assert client.post(f"/api/releases/{rid}/run").status_code == 409
     assert client.post(f"/api/releases/{rid}/decision", json={"action": "publish"}).status_code == 422
 
@@ -279,3 +295,17 @@ def test_generation_failure_marks_failed(settings, make_client):
     run = c.post(f"/api/releases/{rel['id']}/run").json()
     assert run["status"] == "failed" and "cuda oom" in run["workflow_note"]
     assert c.post(f"/api/releases/{rel['id']}/decision", json={"action": "reopen"}).json()["status"] == "draft"
+
+
+@needs_ffmpeg
+def test_reopen_fix_and_resubmit(client, tmp_path):
+    fresh = create(client, title="Never rendered")
+    r = client.post(f"/api/releases/{fresh['id']}/decision", json={"action": "resubmit"})
+    assert r.status_code == 409 and "upload a take" in r.json()["detail"]
+    rid = to_review(client)["id"]
+    client.post(f"/api/releases/{rid}/decision", json={"action": "reject", "note": "water too loud"})
+    assert client.post(f"/api/releases/{rid}/decision", json={"action": "reopen"}).json()["status"] == "draft"
+    assert upload(client, rid, make_tone(tmp_path / "fixed.wav", seconds=3, volume=0.2)).status_code == 201
+    r = client.post(f"/api/releases/{rid}/decision", json={"action": "resubmit", "note": "level fix"})
+    assert r.status_code == 200 and r.json()["status"] == "review"
+    assert r.json()["events"][-1]["action"] == "resubmit"

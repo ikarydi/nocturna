@@ -18,9 +18,11 @@ ACTIONS: dict[str, tuple[frozenset[S], S]] = {
     "approve": (frozenset({S.review}), S.approved),
     "reject": (frozenset({S.review}), S.rejected),
     "reopen": (frozenset({S.rejected, S.failed, S.approved}), S.draft),
+    # a reopened release fixed by hand (a new take uploaded, no new generation) goes back to review
+    "resubmit": (frozenset({S.draft}), S.review),
 }
 
-HUMAN_DECISIONS = {"approve", "reject", "reopen"}
+HUMAN_DECISIONS = {"approve", "reject", "reopen", "resubmit"}
 
 
 def can(release: Release, action: str) -> bool:
