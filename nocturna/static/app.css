@@ -87,3 +87,11 @@ a { color: var(--accent); }
 .cover-thumb { width: 120px; height: 120px; object-fit: cover; display: block; border: 1px solid var(--line); }
 .head-row { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 12px; }
 .human label.check { display: flex; flex-direction: row; gap: 8px; align-items: center; } .human label.check input { width: auto; accent-color: var(--accent); }
+
+/* long-play mixes */
+.pick { border: 1px solid var(--line, #2a2a33); border-radius: 6px; padding: 6px 10px; margin: 0 0 10px; }
+.pick-list { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.pick-list li { padding: 3px 0; }
+.mix-tracks .row-actions { white-space: nowrap; }
+.mix-tracks .row-actions button { padding: 2px 8px; min-width: 0; }
+.ok-note { color: var(--ok, #6fbf8e); }

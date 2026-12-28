@@ -84,6 +84,9 @@ class Release(Base):
     credits: Mapped[str] = mapped_column(Text, default="")
     tags: Mapped[str] = mapped_column(Text, default="")
     checklist: Mapped[dict] = mapped_column(JSON, default=dict)
+    # "track" (one generated piece) or "mix" (a long-play mix compiled from approved tracks).
+    kind: Mapped[str] = mapped_column(String(10), default="track", server_default="track")
+    mix_crossfade_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -99,6 +102,18 @@ class Release(Base):
     uploads: Mapped[list[YouTubeUpload]] = relationship(
         back_populates="release", cascade="all, delete-orphan", order_by="YouTubeUpload.id"
     )
+    mix_tracks: Mapped[list[MixTrack]] = relationship(
+        foreign_keys="MixTrack.mix_id", back_populates="mix", cascade="all, delete-orphan",
+        order_by="MixTrack.position",
+    )
+
+    @property
+    def is_mix(self) -> bool:
+        return self.kind == "mix"
+
+    @property
+    def tracks(self) -> list[Release]:
+        return [mt.track for mt in self.mix_tracks]
 
     @property
     def catalog_no(self) -> str:
@@ -189,3 +204,17 @@ class YouTubeUpload(Base):
     )
 
     release: Mapped[Release] = relationship(back_populates="uploads")
+
+
+class MixTrack(Base):
+    """One approved track in a mix, at a position in its running order."""
+
+    __tablename__ = "mix_tracks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mix_id: Mapped[int] = mapped_column(ForeignKey("releases.id", ondelete="CASCADE"), index=True)
+    track_id: Mapped[int] = mapped_column(ForeignKey("releases.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+
+    mix: Mapped[Release] = relationship(foreign_keys=[mix_id], back_populates="mix_tracks")
+    track: Mapped[Release] = relationship(foreign_keys=[track_id])

@@ -12,7 +12,10 @@ from .models import Asset, Release
 
 AUDIO_EXTS = {".wav", ".flac", ".mp3", ".aiff", ".aif", ".ogg", ".m4a"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
-UPLOAD_KINDS = {"take": AUDIO_EXTS, "human": AUDIO_EXTS, "artwork": IMAGE_EXTS}
+VIDEO_EXTS = {".mp4", ".mov", ".m4v"}
+# "loop": a short seamless video loop that replaces the still cover in a mix's long video.
+UPLOAD_KINDS = {"take": AUDIO_EXTS, "human": AUDIO_EXTS, "artwork": IMAGE_EXTS,
+                "loop": VIDEO_EXTS}
 
 
 class AssetError(ValueError):
@@ -46,6 +49,8 @@ def _measure(asset: Asset, path: Path, expected_duration_s: int | None) -> None:
     try:
         if asset.kind == "artwork":
             info = audio.inspect_image(path)
+        elif asset.kind == "loop":
+            info = audio.inspect_video(path)
         else:
             info = audio.inspect_audio(path, expected_duration_s)
     except audio.AudioError as exc:

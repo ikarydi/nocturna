@@ -11,7 +11,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import assets, human, video, youtube
+from . import assets, human, mixes, video, youtube
 from .config import Settings
 from .models import Release, ReleaseEvent, ReleaseStatus, YouTubeUpload
 
@@ -87,7 +87,12 @@ def process(db: Session, upload: YouTubeUpload, media_root: Path,
             raise PublishError("artwork or delivery file is missing on disk")
         folder = assets.release_dir(media_root, release) / "youtube"
         base = assets.safe_name(release.title).lower()
-        if upload.kind == "long":
+        loop = release.latest_asset("loop") if release.is_mix else None
+        loop_path = assets.resolve(media_root, loop.path) if loop else None
+        if upload.kind == "long" and loop_path is not None:
+            out = folder / f"{base}-1080p.mp4"
+            video.render_loop(loop_path, audio_path, out)
+        elif upload.kind == "long":
             out = folder / f"{base}-1080p.mp4"
             video.render_long(cover, audio_path, out)
         else:
@@ -95,7 +100,10 @@ def process(db: Session, upload: YouTubeUpload, media_root: Path,
             video.render_short(cover, audio_path, out, delivery_asset.duration_s or release.duration_s)
         body = youtube.build_body(
             title=release.title,
-            description=youtube.description_for(release, human.credits(release.assets)),
+            description=youtube.description_for(
+                release,
+                mixes.human_credits(release) if release.is_mix else human.credits(release.assets),
+            ),
             tags=[t.strip() for t in release.tags.split(",")],
             publish_at=_aware(upload.publish_at), kind=upload.kind,
         )

@@ -4,7 +4,7 @@ It ships in every delivery package and is meant to be shown (pinned comment, Ban
 press). Machine-readable detail stays in provenance.json.
 """
 
-from . import human
+from . import human, mixes
 from .models import Release
 
 
@@ -41,7 +41,16 @@ def render(release: Release) -> str:
         "-" * 60,
         _row("MUSIC", music),
     ]
-    if layers:
+    if release.is_mix:
+        lines[-1] = _row("MUSIC", f"long-play mix of {len(release.tracks)} approved Nocturna tracks, "
+                                  f"{mixes.crossfade_of(release):g} s crossfades")
+        tracks = mixes.tracks_of(release)
+        for i, (start, line) in enumerate(mixes.tracklist(tracks, mixes.crossfade_of(release))):
+            lines.append(_row("TRACKLIST" if i == 0 else "", line))
+        credits = mixes.human_credits(release)
+        for i, line in enumerate(credits or ["see each track's card"]):
+            lines.append(_row("HUMAN LAYERS" if i == 0 else "", line))
+    elif layers:
         for i, a in enumerate(layers):
             p = a.provenance or {}
             what = human.SOURCE_TYPES.get(p.get("source_type"), "human layer")

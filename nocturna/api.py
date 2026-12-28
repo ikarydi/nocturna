@@ -13,7 +13,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import __version__, assets, audio, card, covers, human, migrate, publishing, youtube
+from . import __version__, assets, audio, card, covers, human, migrate, mixes, publishing, youtube
 from .config import Settings, get_settings
 from .db import make_engine, make_session_factory, session_scope
 from .freesound import Freesound, FreesoundError
@@ -24,6 +24,7 @@ from .models import (
     PromptTemplate,
     Release,
     ReleaseEvent,
+    MixTrack,
     ReleaseStatus,
     YouTubeUpload,
 )
@@ -33,6 +34,11 @@ from .schemas import (
     ChecklistUpdate,
     Comment,
     Decision,
+    MixCreate,
+    MixOut,
+    MixTrackOut,
+    MixTracksUpdate,
+    MixActor,
     FreesoundImport,
     MixRequest,
     ReleaseCreate,
@@ -118,8 +124,52 @@ def create_app(
             out.approval_blockers = (
                 approval_blockers(release) if release.status == ReleaseStatus.review else []
             )
-            out.human_credits = human.credits(release.assets)
+            out.human_credits = credits_of(release)
+            if release.is_mix:
+                out.mix = mix_out(release)
         return out
+
+    def credits_of(release: Release) -> list[str]:
+        return mixes.human_credits(release) if release.is_mix else human.credits(release.assets)
+
+    def mix_out(release: Release) -> MixOut:
+        crossfade = mixes.crossfade_of(release)
+        tracks = mixes.tracks_of(release)
+        result = mixes.fit(tracks, crossfade)
+        long = result.length_s >= 3600
+        times = mixes.starts([t.duration_s or 0.0 for t in tracks], crossfade)
+        rows = [MixTrackOut(
+            position=i + 1, release_id=t.release_id, catalog_no=t.catalog_no, title=t.title,
+            status=r.status.value, lane=t.lane, bpm=t.bpm, musical_key=t.key,
+            camelot=mixes.camelot(t.key), duration_s=t.duration_s, lra=t.lra,
+            start=mixes.clock(start, long),
+        ) for i, (t, r, start) in enumerate(zip(tracks, release.tracks, times))]
+        return MixOut(crossfade_s=crossfade, length_s=round(result.length_s, 1),
+                      length=mixes.clock(result.length_s), lane=mixes.lane_of(release),
+                      tracks=rows, blockers=result.blockers, warnings=result.warnings,
+                      stale=mixes.stale_reason(release) if release.mix_tracks else None)
+
+    def set_tracks(db: Session, release: Release, track_ids: list[int]) -> None:
+        if len(set(track_ids)) != len(track_ids):
+            raise HTTPException(422, "a track can only be in a mix once")
+        found = {r.id: r for r in db.scalars(select(Release).where(Release.id.in_(track_ids)))}
+        missing = [i for i in track_ids if i not in found]
+        if missing:
+            raise HTTPException(422, f"releases not found: {missing}")
+        for i in track_ids:
+            if found[i].is_mix:
+                raise HTTPException(422, f"{found[i].catalog_no} is a mix; mixes hold tracks only")
+            if found[i].status != ReleaseStatus.approved:
+                raise HTTPException(422, f"{found[i].catalog_no} {found[i].title!r} is not approved")
+        release.mix_tracks.clear()
+        db.flush()
+        for pos, i in enumerate(track_ids):
+            release.mix_tracks.append(MixTrack(track_id=i, position=pos, track=found[i]))
+        db.flush()
+        lane = mixes.lane_of(release)
+        if lane:
+            release.lane = lane
+        release.duration_s = int(round(mixes.mix_fit(release).length_s)) or release.duration_s
 
     def load(db: Session, release_id: int) -> Release:
         release = db.get(Release, release_id)
@@ -204,10 +254,13 @@ def create_app(
     # -------------------------------------------------------------- releases
 
     @app.get("/api/releases", response_model=list[ReleaseOut])
-    def list_releases(status: ReleaseStatus | None = None, db: Session = Depends(get_db)):
+    def list_releases(status: ReleaseStatus | None = None, kind: str | None = None,
+                      db: Session = Depends(get_db)):
         query = select(Release).order_by(Release.updated_at.desc(), Release.id.desc())
         if status is not None:
             query = query.where(Release.status == status)
+        if kind is not None:
+            query = query.where(Release.kind == kind)
         return [to_out(r) for r in db.scalars(query)]
 
     @app.post("/api/releases", response_model=ReleaseDetail, status_code=201)
@@ -244,6 +297,8 @@ def create_app(
     @app.post("/api/releases/{release_id}/run", response_model=ReleaseDetail)
     def run_workflow(release_id: int, db: Session = Depends(get_db)):
         release = load(db, release_id)
+        if release.is_mix:
+            raise HTTPException(409, "a mix is compiled from its tracks, not generated")
         if release.status != ReleaseStatus.draft:
             raise HTTPException(409, "only draft releases can run the workflow")
         template = release.template
@@ -524,6 +579,87 @@ def create_app(
         db.commit()
         return to_out(release, ReleaseDetail)
 
+    # ------------------------------------------------------------- long-play mixes
+
+    def load_mix(db: Session, release_id: int) -> Release:
+        release = load(db, release_id)
+        if not release.is_mix:
+            raise HTTPException(409, "this release is a track, not a mix")
+        return release
+
+    @app.post("/api/mixes", response_model=ReleaseDetail, status_code=201)
+    def create_mix(body: MixCreate, db: Session = Depends(get_db)):
+        release = Release(title=body.title, brief=body.brief, kind="mix", lane="",
+                          mix_crossfade_s=body.crossfade_s, status=ReleaseStatus.draft,
+                          checklist={}, duration_s=0)
+        release.events.append(ReleaseEvent(action="create", from_status=None, to_status="draft",
+                                           actor=body.actor, note="long-play mix"))
+        db.add(release)
+        db.flush()
+        set_tracks(db, release, body.track_ids)
+        db.commit()
+        return to_out(release, ReleaseDetail)
+
+    @app.put("/api/releases/{release_id}/tracks", response_model=ReleaseDetail)
+    def update_tracks(release_id: int, body: MixTracksUpdate, db: Session = Depends(get_db)):
+        release = load_mix(db, release_id)
+        if release.status not in REVIEWABLE:
+            raise HTTPException(409, f"cannot change tracks in status {release.status.value!r}")
+        if body.crossfade_s is not None:
+            release.mix_crossfade_s = body.crossfade_s
+        set_tracks(db, release, body.track_ids)
+        status = release.status.value
+        release.events.append(ReleaseEvent(
+            action="set_tracks", from_status=status, to_status=status, actor=body.actor,
+            note=" → ".join(t.catalog_no for t in release.tracks) or "no tracks"))
+        db.commit()
+        return to_out(release, ReleaseDetail)
+
+    @app.post("/api/releases/{release_id}/tracks/auto-order", response_model=ReleaseDetail)
+    def auto_order(release_id: int, body: MixActor, db: Session = Depends(get_db)):
+        release = load_mix(db, release_id)
+        if release.status not in REVIEWABLE:
+            raise HTTPException(409, f"cannot change tracks in status {release.status.value!r}")
+        order = mixes.auto_order(mixes.tracks_of(release))
+        set_tracks(db, release, [t.release_id for t in order])
+        status = release.status.value
+        result = mixes.mix_fit(release)
+        order_note = " → ".join(t.catalog_no for t in release.tracks)
+        if result.blockers:
+            order_note += f" (still {len(result.blockers)} blocker(s): no clash-free order exists)"
+        release.events.append(ReleaseEvent(action="auto_order", from_status=status,
+                                           to_status=status, actor=body.actor, note=order_note))
+        db.commit()
+        return to_out(release, ReleaseDetail)
+
+    @app.post("/api/releases/{release_id}/compile", response_model=ReleaseDetail)
+    def compile_mix(release_id: int, body: MixActor, db: Session = Depends(get_db)):
+        release = load_mix(db, release_id)
+        if release.status not in REVIEWABLE:
+            raise HTTPException(409, f"cannot compile in status {release.status.value!r}")
+        try:
+            take = mixes.compile_mix(db, media_root, release)
+            master, delivery = assets.export_masters(
+                db, media_root, release,
+                target_lufs=settings.delivery_lufs, true_peak=settings.delivery_true_peak_dbtp,
+            )
+        except assets.AssetError as exc:
+            db.rollback()
+            raise HTTPException(422, str(exc)) from exc
+        if not release.description.strip() or "\nTracklist\n" in release.description:
+            release.description = mixes.auto_description(release)[:5000]
+        note = (f"{len(release.tracks)} tracks, {mixes.clock(take.duration_s or 0)}, "
+                f"{mixes.crossfade_of(release):g} s crossfades; delivery "
+                f"{delivery.integrated_lufs} LUFS / {delivery.true_peak_dbtp} dBTP")
+        if release.status == ReleaseStatus.draft:
+            transition(db, release, "submit_for_review", note=note, actor=body.actor)
+        else:
+            status = release.status.value
+            release.events.append(ReleaseEvent(action="compile", from_status=status,
+                                               to_status=status, actor=body.actor, note=note))
+        db.commit()
+        return to_out(release, ReleaseDetail)
+
     # ------------------------------------------------------------- cover/card
 
     @app.post("/api/releases/{release_id}/cover", response_model=ReleaseDetail)
@@ -624,13 +760,22 @@ def create_app(
                 "title": release.title, "description": release.description,
                 "credits": release.credits, "tags": release.tags,
                 "catalog_no": release.catalog_no, "capture_time": release.capture_time,
-                "human_credits": human.credits(release.assets),
+                "human_credits": credits_of(release),
                 "ai_disclosure": AI_DISCLOSURE,
             },
             "checklist": {
                 key: {"label": label, "done": bool((release.checklist or {}).get(key))}
                 for key, label in CHECKLIST_ITEMS.items()
             },
+            "mix": (
+                {"crossfade_s": mixes.crossfade_of(release),
+                 "tracks": [{"release_id": t.id, "catalog_no": t.catalog_no, "title": t.title,
+                             "status": t.status.value, "bpm": t.bpm, "key": t.musical_key,
+                             "camelot": mixes.camelot(t.musical_key),
+                             "human_credits": human.credits(t.assets)}
+                            for t in release.tracks]}
+                if release.is_mix else None
+            ),
             "assets": [asset_dict(a) for a in release.assets],
             "youtube_uploads": [
                 UploadOut.model_validate(u).model_dump(mode="json") for u in release.uploads

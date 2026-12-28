@@ -151,6 +151,50 @@ class MixRequest(BaseModel):
     actor: str = Actor
 
 
+class MixCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    brief: str = Field(default="", max_length=2000)  # the mix's theme, shown in the description
+    track_ids: list[int] = Field(default_factory=list, max_length=60)
+    crossfade_s: float = Field(8.0, ge=0.0, le=30.0)
+    actor: str = Actor
+
+
+class MixTracksUpdate(BaseModel):
+    track_ids: list[int] = Field(max_length=60)
+    crossfade_s: float | None = Field(default=None, ge=0.0, le=30.0)
+    actor: str = Actor
+
+
+class MixActor(BaseModel):
+    actor: str = Actor
+
+
+class MixTrackOut(BaseModel):
+    position: int
+    release_id: int
+    catalog_no: str
+    title: str
+    status: str
+    lane: str
+    bpm: int | None
+    musical_key: str | None
+    camelot: str | None
+    duration_s: float | None
+    lra: float | None
+    start: str
+
+
+class MixOut(BaseModel):
+    crossfade_s: float
+    length_s: float
+    length: str
+    lane: str
+    tracks: list[MixTrackOut]
+    blockers: list[str]
+    warnings: list[str]
+    stale: str | None
+
+
 class FreesoundImport(BaseModel):
     sound_id: int = Field(ge=1)
     actor: str = Actor
@@ -179,6 +223,8 @@ class ReleaseOut(BaseModel):
     checklist: dict[str, bool]
     capture_time: str | None = None
     catalog_no: str = ""
+    kind: str = "track"
+    mix_crossfade_s: float | None = None
     created_at: datetime
     updated_at: datetime
     has_audio: bool = False
@@ -190,3 +236,4 @@ class ReleaseDetail(ReleaseOut):
     approval_blockers: list[str] = []
     uploads: list[UploadOut] = []
     human_credits: list[str] = []
+    mix: MixOut | None = None
