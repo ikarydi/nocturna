@@ -25,6 +25,7 @@ WARN_MIN_TRACKS = 10
 WARN_MIN_LENGTH_S = 3600  # Nyx's long mixes are 1 to 3 hours
 ENERGY_LRA_LU = 6.0       # a track this far from the mix's median loudness range is an outlier
 EXACT_SEARCH_MAX = 7      # try every order up to this many tracks; greedy + 2-opt above
+BEATLESS_LANES = ("ambient",)  # lanes without a beat: their bpm is a rough, drumless estimate
 
 # Camelot wheel: pitch class -> number, for minor (A) and major (B) keys.
 _MINOR = {8: 1, 3: 2, 10: 3, 5: 4, 0: 5, 7: 6, 2: 7, 9: 8, 4: 9, 11: 10, 6: 11, 1: 12}
@@ -101,11 +102,25 @@ class Fit:
                 "length_s": round(self.length_s, 1), "ok": not self.blockers}
 
 
+def beatless(t: Track) -> bool:
+    """A track with no beat to match (dark ambient, drones): tempo is a feel, not a grid."""
+    lane = t.lane.lower()
+    return any(word in lane for word in BEATLESS_LANES)
+
+
 def _pair_problems(a: Track, b: Track) -> list[str]:
+    """Clashes that stop a compile: keys always; tempo only where both tracks have a beat."""
     out = []
     if keys_compatible(a.key, b.key) is False:
         out.append(f"key clash: {a.title!r} ({a.key}, {camelot(a.key)}) → {b.title!r} "
                    f"({b.key}, {camelot(b.key)})")
+    if not (beatless(a) or beatless(b)):
+        out.extend(_tempo_jumps(a, b))
+    return out
+
+
+def _tempo_jumps(a: Track, b: Track) -> list[str]:
+    out = []
     step = bpm_step(a.bpm, b.bpm)
     if step is not None and step > MAX_BPM_STEP:
         out.append(f"tempo jump: {a.title!r} ({a.bpm} bpm) → {b.title!r} ({b.bpm} bpm), "
@@ -144,6 +159,8 @@ def fit(tracks: list[Track], crossfade_s: float = DEFAULT_CROSSFADE_S) -> Fit:
             result.warnings.append(f"{t.title!r}: tempo unknown, not checked")
     for a, b in itertools.pairwise(tracks):
         result.blockers.extend(_pair_problems(a, b))
+        if beatless(a) or beatless(b):  # no beat to match: the reviewer listens, nothing blocks
+            result.warnings.extend(f"{msg} (no beat, so not blocking)" for msg in _tempo_jumps(a, b))
     for t in tracks:  # no running order can save a track that fits nobody: say which one
         others = [o for o in tracks if o is not t]
         if others and camelot(t.key) and all(keys_compatible(t.key, o.key) is False for o in others):
