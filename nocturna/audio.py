@@ -167,6 +167,23 @@ def inspect_image(path: Path) -> Inspection:
     return info
 
 
+def inspect_video(path: Path) -> Inspection:
+    """A looping video for a long upload: size, length, and whether it will look right."""
+    data = probe(path)
+    stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
+    if stream is None:
+        raise AudioError("file has no video stream")
+    info = Inspection(codec=stream.get("codec_name"), width=stream.get("width"),
+                      height=stream.get("height"),
+                      duration_s=_float(stream.get("duration") or data.get("format", {}).get("duration")))
+    w, h = info.width or 0, info.height or 0
+    if h and h < 720:
+        info.qc_warnings.append(f"loop is {w}x{h}; it is upscaled to 1080p and may look soft")
+    if info.duration_s is not None and info.duration_s < 2:
+        info.qc_warnings.append("loop is under 2 s; the repeat will be obvious")
+    return info
+
+
 def export_master(src: Path, dst: Path) -> None:
     """Lossless FLAC, 24-bit, source sample rate and channels."""
     dst.parent.mkdir(parents=True, exist_ok=True)

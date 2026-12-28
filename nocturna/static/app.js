@@ -54,13 +54,82 @@ async function loadTemplates() {
     : `<li class="muted">No templates yet. Add one per musical lane.</li>`;
 }
 
+async function loadMixPick() {
+  const rows = await api("/api/releases?status=approved&kind=track");
+  $("#mix-pick").innerHTML = rows.length ? rows.map((r) => `
+    <li><label class="check"><input type="checkbox" value="${r.id}">
+      <span>${esc(r.title)} <span class="muted">· ${esc(r.catalog_no)} · ${esc(r.lane || "no lane")}${r.bpm ? ` · ${r.bpm} bpm` : ""}${r.musical_key ? ` · ${esc(r.musical_key)}` : ""}</span></span></label></li>`).join("")
+    : `<li class="muted">No approved tracks yet. Approve tracks first, then mix them.</li>`;
+}
+
+function mixSection(r, reviewable) {
+  const m = r.mix;
+  const ids = m.tracks.map((t) => t.release_id);
+  return `
+    <div class="section">
+      <h2>Mix · ${m.tracks.length} tracks · ${esc(m.length)} · ${m.crossfade_s}s crossfades${m.lane ? ` · ${esc(m.lane)}` : ""}</h2>
+      ${m.blockers.length ? `<ul class="blockers">${m.blockers.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>` : `<p class="ok-note">Every neighbour fits: same lane, compatible keys, tempos within 6 %.</p>`}
+      ${m.warnings.length ? `<ul class="notes">${m.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
+      ${m.stale ? `<p class="warn">${esc(m.stale)}</p>` : ""}
+      <div class="table-wrap"><table class="files mix-tracks">
+        <thead><tr><th>#</th><th>Start</th><th>Track</th><th>BPM</th><th>Key</th><th>Length</th><th>LRA</th><th></th></tr></thead>
+        <tbody>${m.tracks.map((t, i) => `
+          <tr>
+            <td class="num">${t.position}</td><td class="num">${esc(t.start)}</td>
+            <td>${esc(t.title)}<div class="muted">${esc(t.catalog_no)}${t.status !== "approved" ? ` · <b>${esc(t.status)}</b>` : ""}</div></td>
+            <td class="num">${t.bpm ?? "?"}</td>
+            <td class="num">${esc(t.musical_key || "?")}${t.camelot ? ` <span class="muted">${esc(t.camelot)}</span>` : ""}</td>
+            <td class="num">${t.duration_s ? `${Math.floor(t.duration_s / 60)}:${String(Math.round(t.duration_s % 60)).padStart(2, "0")}` : "–"}</td>
+            <td class="num">${fmt(t.lra)}</td>
+            <td class="row-actions">${reviewable ? `
+              <button class="ghost mv" data-i="${i}" data-d="-1" ${i === 0 ? "disabled" : ""} aria-label="Move ${esc(t.title)} up">↑</button>
+              <button class="ghost mv" data-i="${i}" data-d="1" ${i === ids.length - 1 ? "disabled" : ""} aria-label="Move ${esc(t.title)} down">↓</button>
+              <button class="ghost rm" data-i="${i}" aria-label="Remove ${esc(t.title)}">✕</button>` : ""}</td>
+          </tr>`).join("")}</tbody></table></div>
+      ${reviewable ? `
+      <div class="actions">
+        <label>Add track<select id="mix-add"><option value="">Choose an approved track</option></select></label>
+        <button id="auto-order" class="ghost">Auto-order</button>
+        <button id="compile" ${m.blockers.length ? "disabled" : ""}>Compile mix + export</button>
+      </div>
+      <p class="muted">Auto-order finds a running order with no key or tempo clash, easing in from the slowest track. Compiling joins the tracks' delivery files with equal-power crossfades, then exports the master and the -14 LUFS delivery.</p>` : ""}
+      <p id="mix-err" class="err" role="alert"></p>
+    </div>`;
+}
+
+function wireMix(r) {
+  if (!r.mix || !$("#mix-err")) return;
+  const ids = r.mix.tracks.map((t) => t.release_id);
+  const fail = (e) => { $("#mix-err").textContent = e.message; };
+  const save = (next) => api(`/api/releases/${r.id}/tracks`, { method: "PUT", body: JSON.stringify({ track_ids: next, actor: actor() }) })
+    .then((x) => { render(x); loadList(); }).catch(fail);
+  document.querySelectorAll(".mv").forEach((b) => {
+    b.onclick = () => { const i = +b.dataset.i, j = i + +b.dataset.d, next = ids.slice(); [next[i], next[j]] = [next[j], next[i]]; save(next); };
+  });
+  document.querySelectorAll(".rm").forEach((b) => { b.onclick = () => save(ids.filter((_, i) => i !== +b.dataset.i)); });
+  if (!$("#mix-add")) return;
+  api("/api/releases?status=approved&kind=track").then((rows) => {
+    $("#mix-add").innerHTML += rows.filter((x) => !ids.includes(x.id))
+      .map((x) => `<option value="${x.id}">${esc(x.title)} · ${esc(x.lane || "no lane")}${x.bpm ? ` · ${x.bpm} bpm` : ""}${x.musical_key ? ` · ${esc(x.musical_key)}` : ""}</option>`).join("");
+  });
+  $("#mix-add").onchange = (e) => { if (e.target.value) save([...ids, Number(e.target.value)]); };
+  $("#auto-order").onclick = () => api(`/api/releases/${r.id}/tracks/auto-order`, { method: "POST", body: JSON.stringify({ actor: actor() }) })
+    .then((x) => { render(x); loadList(); }).catch(fail);
+  $("#compile").onclick = (e) => {
+    e.target.disabled = true; e.target.textContent = "Compiling… (a long mix takes a few minutes)";
+    api(`/api/releases/${r.id}/compile`, { method: "POST", body: JSON.stringify({ actor: actor() }) })
+      .then((x) => { render(x); loadList(); })
+      .catch((err) => { fail(err); e.target.disabled = false; e.target.textContent = "Compile mix + export"; });
+  };
+}
+
 async function loadList() {
   const rows = await api(`/api/releases${filter ? `?status=${filter}` : ""}`);
   $("#empty").hidden = rows.length > 0;
   $("#list").innerHTML = rows.map((r) => `
     <li data-id="${r.id}" class="${r.id === selected ? "sel" : ""}" tabindex="0">
       <span class="time">${esc(r.capture_time || "--:--")}</span>
-      <div style="min-width:0;flex:1"><div class="t">${esc(r.title)}</div><div class="l">${esc(r.catalog_no)} · ${esc(r.lane || "no lane")}</div></div>
+      <div style="min-width:0;flex:1"><div class="t">${esc(r.title)}</div><div class="l">${esc(r.catalog_no)}${r.kind === "mix" ? " · MIX" : ""} · ${esc(r.lane || "no lane")}</div></div>
       <span class="badge s-${r.status}">${r.status}</span>
     </li>`).join("");
 }
@@ -84,8 +153,9 @@ function filesTable(r) {
 
 function render(r) {
   const editable = ["draft", "rejected", "failed"].includes(r.status);
+  const isMix = r.kind === "mix";
   const reviewable = editable || r.status === "review";
-  const can = { run: r.status === "draft", decide: r.status === "review", reopen: ["rejected", "failed", "approved"].includes(r.status) };
+  const can = { run: r.status === "draft" && !isMix, decide: r.status === "review", reopen: ["rejected", "failed", "approved"].includes(r.status) };
   const notes = (r.workflow_note || "").split("\n").filter(Boolean);
   const audio = r.has_audio ? `<audio controls preload="none" src="/api/releases/${r.id}/audio"></audio>`
     : r.audio_url ? `<p><a href="${esc(r.audio_url)}" target="_blank" rel="noopener">Open generated audio</a></p>` : "";
@@ -108,12 +178,13 @@ function render(r) {
       · <a href="/api/releases/${r.id}/provenance" target="_blank">provenance</a>
       · <a href="/api/releases/${r.id}/card" target="_blank">provenance card</a>
       ${r.status === "approved" ? ` · <a href="/api/releases/${r.id}/package"><b>download package</b></a>` : ""}</div>
-    ${r.brief ? `<h2>Brief</h2><p>${esc(r.brief)}</p>` : ""}
+    ${r.brief ? `<h2>${isMix ? "Theme" : "Brief"}</h2><p>${esc(r.brief)}</p>` : ""}
+    ${isMix ? mixSection(r, reviewable) : `
     <h2>Generation prompt</h2>
     <pre>${r.prompt ? esc(r.prompt) : "Not prepared yet. Run the workflow."}</pre>
-    ${notes.length ? `<ul class="notes">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+    ${notes.length ? `<ul class="notes">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}`}
 
-    <div class="human">
+    <div class="human" ${isMix ? "hidden" : ""}>
       <h2>Human layer · ${layers.length ? `${layers.length} attached` : "required before approval"}</h2>
       ${layers.length ? `<ul class="uploads">${layers.map((a) => `<li>${esc(a.provenance.title || a.original_name)} · ${esc(a.provenance.source_type)} · ${esc(a.provenance.license)}</li>`).join("")}</ul>` : `<p class="muted">Add a real recording (yours, or a licensed human-made sound) to mix into this track.</p>`}
       ${r.human_credits.length ? `<pre>${r.human_credits.map(esc).join("\n")}</pre>` : ""}
@@ -150,7 +221,7 @@ function render(r) {
       ${audio}
       ${filesTable(r)}
       <form id="upload" class="inline" ${reviewable ? "" : "hidden"}>
-        <label>Add<select name="kind"><option value="take">Audio take</option><option value="artwork">Artwork</option></select></label>
+        <label>Add<select name="kind"><option value="take">Audio take</option><option value="artwork">Artwork</option>${isMix ? `<option value="loop">Looping video (replaces the still in the long video)</option>` : ""}</select></label>
         <label>File<input type="file" name="file" required></label>
         <button type="submit">Upload</button>
         <details style="flex-basis:100%"><summary>Provenance for audio made elsewhere</summary>
@@ -298,6 +369,7 @@ function render(r) {
     if (!data.capture_time) delete data.capture_time;
     act(() => api(`/api/releases/${r.id}`, { method: "PATCH", body: JSON.stringify(data) }));
   };
+  wireMix(r);
   document.querySelectorAll(".checklist input").forEach((box) => {
     box.onchange = () => act(() => api(`/api/releases/${r.id}/checklist`, {
       method: "PUT", body: JSON.stringify({ items: { [box.dataset.key]: box.checked }, actor: actor() }),
@@ -341,8 +413,21 @@ $("#tpl-create").addEventListener("submit", async (e) => {
   } catch (err) { $("#tpl-err").textContent = err.message; }
 });
 
+$("#mix-create").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const ids = [...document.querySelectorAll("#mix-pick input:checked")].map((x) => Number(x.value));
+  try {
+    const r = await api("/api/mixes", { method: "POST", body: JSON.stringify({
+      title: f.get("title"), brief: f.get("brief") || "", crossfade_s: Number(f.get("crossfade_s") || 8),
+      track_ids: ids, actor: actor() }) });
+    e.target.reset(); $("#mix-create-err").textContent = "";
+    await select(r.id);
+  } catch (err) { $("#mix-create-err").textContent = err.message; }
+});
+
 (async () => {
   checklistItems = await api("/api/checklist");
   humanSources = await api("/api/human/sources");
-  await loadHealth(); loadTemplates(); loadList();
+  await loadHealth(); loadTemplates(); loadList(); loadMixPick();
 })();

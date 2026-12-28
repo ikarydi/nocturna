@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .audio import _run
+from .audio import _run, probe
 
 SHORT_MAX_S = 45.0
 
@@ -38,6 +38,32 @@ def render_long(cover: Path, audio: Path, out: Path) -> dict:
           "-crf", "20", "-r", "2", "-c:a", "aac", "-b:a", "320k", "-ar", "48000",
           "-shortest", "-movflags", "+faststart", str(out)], timeout=7200)
     return {"format": "1920x1080 h264 2fps, aac 320k", "tool": "ffmpeg"}
+
+
+def render_loop(loop: Path, audio: Path, out: Path) -> dict:
+    """The long video for a mix: a seamless loop repeated under the full audio.
+
+    The loop is encoded once to 1080p with a fixed GOP, then repeated with -stream_loop and
+    copied (not re-encoded), so a 3-hour mix renders in minutes. Square loops sit centred on
+    night black like the still cover; wide loops are cropped to fill 16:9.
+    """
+    out.parent.mkdir(parents=True, exist_ok=True)
+    stream = next((s for s in probe(loop).get("streams", []) if s.get("codec_type") == "video"), {})
+    w, h = stream.get("width") or 1, stream.get("height") or 1
+    if w / h < 1.4:
+        fit = "scale=-2:1080:flags=lanczos,pad=1920:1080:(ow-iw)/2:0:color=0x07070a"
+    else:
+        fit = "scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:1080"
+    segment = out.with_suffix(".loop.mp4")
+    _run(["ffmpeg", "-hide_banner", "-nostats", "-y", "-i", str(loop), "-an",
+          "-vf", f"{fit},fps=24,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast",
+          "-crf", "18", "-g", "48", "-keyint_min", "48", "-sc_threshold", "0", str(segment)],
+         timeout=1800)
+    _run(["ffmpeg", "-hide_banner", "-nostats", "-y", "-stream_loop", "-1", "-i", str(segment),
+          "-i", str(audio), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac",
+          "-b:a", "320k", "-ar", "48000", "-shortest", "-movflags", "+faststart", str(out)],
+         timeout=4 * 3600)
+    return {"format": "1920x1080 h264 24fps looped, aac 320k", "tool": "ffmpeg"}
 
 
 def short_window(duration_s: float, length: float = SHORT_MAX_S) -> tuple[float, float]:

@@ -16,6 +16,9 @@ be uploaded to YouTube, always as private scheduled uploads with the AI disclosu
   licensed human-made sounds, with Freesound search ([docs/human-layer.md](docs/human-layer.md));
   procedural thermal covers and a provenance card; 8 starter lane templates (3 genres and 5
   fusions); and scheduled YouTube uploads with Shorts ([docs/youtube.md](docs/youtube.md)).
+- **Stage 5 (long-play mixes):** 1–3 hour mixes compiled from approved tracks, with fit checks
+  that block lane, key (Camelot) and tempo clashes, auto-ordering, equal-power crossfades,
+  a timestamped tracklist and an optional looping video ([docs/mixes.md](docs/mixes.md)).
 
 ## Quick start (WSL2 Ubuntu)
 

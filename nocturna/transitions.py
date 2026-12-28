@@ -2,6 +2,7 @@
 
 from sqlalchemy.orm import Session
 
+from . import mixes
 from .models import Release, ReleaseEvent, ReleaseStatus as S
 
 
@@ -34,7 +35,9 @@ def approval_blockers(release: Release) -> list[str]:
         problems.append("export a master and delivery file")
     elif release.latest_asset("master").parent_id != release.latest_asset("take").id:
         problems.append("export again: the master is older than the latest take")
-    if release.latest_asset("human") is None:
+    if release.is_mix:
+        problems.extend(mixes.approval_blockers(release))
+    elif release.latest_asset("human") is None:
         problems.append("add a human layer (own recording or licensed human-made sound)")
     missing = release.checklist_missing()
     if missing:

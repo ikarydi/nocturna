@@ -35,6 +35,17 @@
         <p id="create-err" class="err" role="alert"></p>
       </form>
     </section>
+    <section class="panel" aria-labelledby="mix-h">
+      <h2 id="mix-h">New long-play mix</h2>
+      <form id="mix-create">
+        <label>Title<input name="title" required maxlength="200" placeholder="Night Shift: dark ambient for late work"></label>
+        <label>Theme (shown in the description)<textarea name="brief" rows="2" maxlength="2000" placeholder="rain on the window, a lamp left on"></textarea></label>
+        <label>Crossfade (seconds)<input name="crossfade_s" type="number" min="0" max="30" step="0.5" value="8"></label>
+        <fieldset class="pick"><legend>Approved tracks (one lane per mix)</legend><ul id="mix-pick" class="pick-list"></ul></fieldset>
+        <button type="submit">Create mix</button>
+        <p id="mix-create-err" class="err" role="alert"></p>
+      </form>
+    </section>
     <section class="panel" aria-labelledby="tpl-h">
       <h2 id="tpl-h">Lane templates</h2>
       <ul id="templates" class="tpl-list"></ul>
