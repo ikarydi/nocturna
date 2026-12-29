@@ -32,6 +32,7 @@ def settings(tmp_path):
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         audio_dir=tmp_path / "audio",
         ace_step_enabled=False,
+        freesound_token_path=tmp_path / "freesound-token.json",
     )
 
 

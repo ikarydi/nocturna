@@ -5,6 +5,14 @@ let templates = [];
 let checklistItems = {};
 let generationOn = false;
 let health = {};
+
+// Originals need a one-time Freesound sign-in; until then imports use the HQ MP3 preview.
+function fsOriginalsNote() {
+  const o = health.freesound_originals || {};
+  if (!o.configured) return `<p class="muted">Imports use Freesound's MP3 preview. For original files, set FREESOUND_CLIENT_ID in .env.</p>`;
+  if (!o.connected) return `<p class="muted">Imports use the MP3 preview. <a href="/api/freesound/connect">Connect Freesound</a> once to import original files.</p>`;
+  return `<p class="muted">Freesound connected: imports use the original files.</p>`;
+}
 let humanSources = {};
 
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -210,6 +218,7 @@ function render(r) {
       </form>
       <p class="muted">${mixed ? "Mixed. Listen above, then export master + delivery again." : "Mixes every human layer under the generated take as a new take. The original stays untouched."}</p>` : ""}
       ${reviewable && health.freesound_enabled ? `
+      ${fsOriginalsNote()}
       <form id="fs-search" class="inline">
         <label>Search Freesound (CC0 and CC BY only)<input name="q" placeholder="rain on window, cimbalom, train at night"></label>
         <button type="submit" class="ghost">Search</button>
@@ -362,7 +371,8 @@ function render(r) {
           ${x.usable ? `<button class="ghost" data-sound="${x.id}">Use</button>` : ""}</li>`).join("") || `<li class="muted">No results.</li>`;
         document.querySelectorAll("#fs-results button").forEach((b) => {
           b.onclick = () => act(async () => {
-            await post(`/api/releases/${r.id}/human/freesound`, { sound_id: Number(b.dataset.sound), actor: actor() });
+            await post(`/api/releases/${r.id}/human/freesound`, { sound_id: Number(b.dataset.sound), actor: actor(),
+              original: Boolean(health.freesound_originals && health.freesound_originals.connected) });
             return api(`/api/releases/${r.id}`);
           }, "#human-err");
         });

@@ -111,7 +111,10 @@ with ACE_STEP_ENABLED=true:  draft ──► generating ──► review | faile
 | GET | `/api/releases/{id}/card` | the provenance card (plain text) |
 | GET | `/api/human/sources` | accepted human-layer source types |
 | GET | `/api/freesound/search?q=` | Freesound search, CC0/CC BY marked usable |
-| POST | `/api/releases/{id}/human/freesound` | `{"sound_id": 123}` import as human layer |
+| POST | `/api/releases/{id}/human/freesound` | `{"sound_id": 123, "original": false}` import as human layer |
+| GET | `/api/freesound/connect` | one-time Freesound sign-in for original files (then `/callback`) |
+| GET | `/api/freesound/status` | whether original downloads are connected |
+| POST | `/api/freesound/disconnect` | delete the stored Freesound token |
 | POST | `/api/releases/{id}/youtube` | `{"kinds": ["long", "short"]}` book and upload (approved) |
 | GET | `/api/youtube/uploads` | all scheduled uploads |
 | POST | `/api/youtube/uploads/{id}/retry` | retry a failed upload |
